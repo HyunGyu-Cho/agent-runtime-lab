@@ -1,0 +1,1 @@
+print(f"[INIT] Package loaded: {__name__}")
