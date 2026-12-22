@@ -11,7 +11,7 @@ from app.job_repository import (
 )
 
 
-# Worker가 하나의 Job을 처리하는 함수
+# 하나의 Job 처리
 def process_job(job: dict) -> None:
 
     print(f"\n[JOB ID] {job['id']}")
@@ -20,19 +20,23 @@ def process_job(job: dict) -> None:
 
     try:
 
-        # 1. Run 정보 조회
+        # 1. Run 조회
         run_data = get_run(job["run_id"])
 
         if run_data is None:
             raise RuntimeError("Run not found")
 
-        # 2. 서비스 정보 추출
+        # 2. 실행 정보 추출
         service = run_data["service"]
+        run_id = run_data["id"]
 
         print(f"[SERVICE] {service}")
 
         # 3. Agent Runtime 실행
-        result = run(service)
+        result = run(
+            service=service,
+            run_id=run_id,
+        )
 
     except Exception as error:
 
@@ -61,15 +65,15 @@ def main():
 
         try:
 
-            # 1. Job 획득
+            # Job 획득
             job = claim_job(worker_id)
 
-            # 2. 대기 작업이 없는 경우
+            # 실행할 작업이 없는 경우
             if job is None:
                 time.sleep(1)
                 continue
 
-            # 3. Job 처리
+            # Job 처리
             process_job(job)
 
         except Exception as error:
