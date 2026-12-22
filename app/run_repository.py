@@ -9,7 +9,7 @@ from app.database import get_connection
 from app.state_machine import validate_transition
 
 
-# 1. Run 생성
+# 1. Run 생성 및 Job 등록
 def create_run(service: str) -> dict:
 
     context = {
@@ -23,18 +23,33 @@ def create_run(service: str) -> dict:
 
         with conn.cursor(row_factory=dict_row) as cursor:
 
+            # Run 생성
             cursor.execute(
                 """
-                INSERT INTO runs (service, context)
+                INSERT INTO runs (
+                    service,
+                    context
+                )
                 VALUES (%s, %s)
                 RETURNING *
                 """,
                 (service, Jsonb(context)),
             )
 
-            result = cursor.fetchone()
+            created_run = cursor.fetchone()
 
-            return result
+            # Job Queue에 작업 등록
+            cursor.execute(
+                """
+                INSERT INTO jobs (
+                    run_id
+                )
+                VALUES (%s)
+                """,
+                (created_run["id"],),
+            )
+
+            return created_run
 
 
 # 2. Run 조회
@@ -72,7 +87,7 @@ def update_run_status(
 
         with conn.cursor(row_factory=dict_row) as cursor:
 
-            # 현재 상태가 일치하는 경우에만 변경
+            # Atomic Conditional Update
             cursor.execute(
                 """
                 UPDATE runs
@@ -99,10 +114,8 @@ def update_run_status(
 # 4. 직접 실행 테스트
 if __name__ == "__main__":
 
-    # Run 생성
+    # Run 생성 및 Job 등록
     created_run = create_run("payment")
-
-    run_id = created_run["id"]
 
     print("\n===== CREATED RUN =====")
     print(json.dumps(
@@ -112,60 +125,12 @@ if __name__ == "__main__":
         default=str,
     ))
 
-    # Worker 1 실행 시도
-    print("\n===== WORKER 1 =====")
+    # 생성된 Run 조회
+    found_run = get_run(created_run["id"])
 
-    updated_run = update_run_status(
-        run_id,
-        "QUEUED",
-        "RUNNING",
-    )
-
-    print("Status:", updated_run["status"])
-
-    # Worker 2 중복 실행 시도
-    print("\n===== WORKER 2 =====")
-
-    try:
-        update_run_status(
-            run_id,
-            "QUEUED",
-            "RUNNING",
-        )
-
-    except RuntimeError as error:
-        print("Error:", error)
-
-    # Worker 1 실행 완료 모사
-    print("\n===== COMPLETED =====")
-
-    completed_run = update_run_status(
-        run_id,
-        "RUNNING",
-        "COMPLETED",
-    )
-
-    print("Status:", completed_run["status"])
-
-    # 잘못된 상태 전이 시도
-    print("\n===== INVALID TRANSITION =====")
-
-    try:
-        update_run_status(
-            run_id,
-            "COMPLETED",
-            "RUNNING",
-        )
-
-    except ValueError as error:
-        print("Error:", error)
-
-    # 최종 DB 상태 조회
-    final_run = get_run(run_id)
-
-    print("\n===== FINAL RUN =====")
+    print("\n===== FOUND RUN =====")
     print(json.dumps(
-        final_run,
+        found_run,
         indent=4,
         ensure_ascii=False,
         default=str,
