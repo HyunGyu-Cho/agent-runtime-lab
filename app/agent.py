@@ -3,55 +3,84 @@ import json
 from app.llm import FakeLLM
 from app.gateway import execute_tool
 from app.schemas import ToolCall, Finish
+from app.control_plane import ControlPlane
 
 
 def run(service: str) -> str:
 
-    # 1. LLM 판단을 위한 Context
+    # LLM에게 전달할 Context
     context = {
         "service": service,
         "logs": None,
         "manual": None,
-        "history": []
+        "history": [],
     }
 
-    # 2. 백엔드 실행 권한 관리
+    # Runtime이 관리하는 실행 권한 정보
     execution_context = {
         "user_id": "user-001",
         "agent_id": "incident-agent",
+
         "user_scopes": [
             "logs:read",
             "runbook:read",
-            "ticket:create"
+            "ticket:create",
         ],
+
         "agent_scopes": [
             "logs:read",
-            "runbook:read"
-        ]
+            "runbook:read",
+        ],
+
+        "allowed_services": [
+            "payment",
+            "order",
+        ],
+
+        "requested_service": service,
     }
 
     llm = FakeLLM()
-    step = 0
+    control_plane = ControlPlane()
 
-    # 3. Agent Loop
     while True:
 
-        step += 1
+        # 1. 실행 예산 검사
+        control_plane.before_llm_call(token_budget=100)
+
+        step = control_plane.step
+
+        # 2. LLM에게 다음 행동 요청
+        raw_action = llm.decide(context)
+
+        # 3. 토큰 사용량 기록 및 시간 검사
+        control_plane.record_tokens(100)
+        control_plane.check_deadline()
 
         print(f"\n===== STEP {step} =====")
 
-        # 4. LLM에 다음 행동 요청
-        raw_action = llm.decide(context)
+        print(
+            f"[STEP] {step}/{control_plane.max_steps}"
+        )
 
-        # 5. LLM 응답 구조 검증
+        print(
+            f"[TOKENS] {control_plane.used_tokens}/"
+            f"{control_plane.max_tokens}"
+        )
+
+        # 4. LLM 응답 구조 검증
         if not isinstance(raw_action, dict):
             raise ValueError("Invalid LLM response")
 
         if raw_action.get("type") == "tool_call":
-            action = ToolCall.model_validate(raw_action).model_dump()
+            action = ToolCall.model_validate(
+                raw_action
+            ).model_dump()
 
         elif raw_action.get("type") == "finish":
-            action = Finish.model_validate(raw_action).model_dump()
+            action = Finish.model_validate(
+                raw_action
+            ).model_dump()
 
         else:
             raise ValueError("Invalid action type")
@@ -59,40 +88,48 @@ def run(service: str) -> str:
         print("\n[ACTION]")
         print(json.dumps(action, indent=4, ensure_ascii=False))
 
-        # 6. 종료 여부 확인
+        # 5. 종료 요청 처리
         if action["type"] == "finish":
 
             context["history"].append({
                 "step": step,
                 "type": "finish",
-                "answer": action["answer"]
+                "answer": action["answer"],
             })
 
             print("\n===== EXECUTION HISTORY =====")
             print(json.dumps(
                 context["history"],
                 indent=4,
-                ensure_ascii=False
+                ensure_ascii=False,
             ))
 
             return action["answer"]
 
-        # 7. Tool Gateway를 통한 검증 및 실행
-        result = execute_tool(action, execution_context)
+        # 6. Tool Gateway에 실행 요청
+        control_plane.check_deadline()
+
+        result = execute_tool(
+            action,
+            execution_context,
+            control_plane.deadline,
+        )
+
+        control_plane.check_deadline()
 
         print("\n[TOOL RESULT]")
         print(json.dumps(result, indent=4, ensure_ascii=False))
 
-        # 8. 실행 이력 저장
+        # 7. 실행 이력 기록
         context["history"].append({
             "step": step,
             "type": "tool_call",
             "tool": action["name"],
             "arguments": action["arguments"],
-            "result": result
+            "result": result,
         })
 
-        # 9. Context 업데이트
+        # 8. Context 업데이트
         if action["name"] == "search_logs":
             context["logs"] = result
 

@@ -6,3 +6,8 @@ dependencies = [
     "pydantic>=2,<3",
     "rich>=15.0.0",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
