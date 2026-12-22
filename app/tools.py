@@ -26,5 +26,15 @@ def get_runbook(topic: str) -> str:
         ),
     }
 
-    # runbooks.get(key값, default value)
+        # runbooks.get(key값, default value)
     return runbooks.get(topic, "Runbook not found")
+
+def create_ticket(team: str, title: str, priority: str) -> dict:
+
+    return {
+        "ticket_id": "TICKET-001",
+        "team": team,
+        "title": title,
+        "priority": priority,
+        "status": "CREATED"
+    }
