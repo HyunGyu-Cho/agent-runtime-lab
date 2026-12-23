@@ -4,6 +4,8 @@ from app.database import get_connection
 from app.state_machine import validate_transition
 
 
+MAX_ATTEMPTS = 3
+
 # 1. Worker가 실행할 Job 획득
 def claim_job(worker_id: str) -> dict | None:
 
@@ -171,3 +173,87 @@ def fail_job(job: dict, error_message: str) -> None:
         result=None,
         error_message=error_message,
     )
+
+# Job 소유권 만료 시간 연장
+def renew_lease(job: dict) -> bool:
+
+    with get_connection() as conn:
+
+        with conn.cursor(row_factory=dict_row) as cursor:
+
+            cursor.execute(
+                """
+                UPDATE jobs
+                SET lease_expires_at =
+                    clock_timestamp() + INTERVAL '30 seconds',
+                    updated_at = NOW()
+                WHERE id = %s
+                  AND status = 'RUNNING'
+                  AND worker_id = %s
+                  AND attempts = %s
+                  AND lease_expires_at > clock_timestamp()
+                RETURNING id
+                """,
+                (
+                    job["id"],
+                    job["worker_id"],
+                    job["attempts"],
+                ),
+            )
+
+            result = cursor.fetchone()
+
+            return result is not None
+
+def recover_expired_jobs():
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+
+            cur.execute(
+                """
+                SELECT j.id, j.run_id, j.attempts
+                FROM jobs j
+                JOIN runs r ON j.run_id = r.id
+                WHERE j.status = 'RUNNING'
+                  AND j.lease_expires_at <= NOW()
+                  AND r.status = 'RUNNING'
+                  AND r.current_step = 0
+                FOR UPDATE OF j, r SKIP LOCKED
+                """
+            )
+
+            expired_jobs = cur.fetchall()
+
+            for job_id, run_id, attempts in expired_jobs:
+
+                if attempts >= MAX_ATTEMPTS:
+                    status = "FAILED"
+                    error_message = "Maximum attempts exceeded"
+                else:
+                    status = "QUEUED"
+                    error_message = None
+
+                cur.execute(
+                    """
+                    UPDATE jobs
+                    SET status = %s,
+                        worker_id = NULL,
+                        lease_expires_at = NULL,
+                        updated_at = NOW()
+                    WHERE id = %s
+                    """,
+                    (status, job_id),
+                )
+
+                cur.execute(
+                    """
+                    UPDATE runs
+                    SET status = %s,
+                        error_message = %s,
+                        updated_at = NOW()
+                    WHERE id = %s
+                    """,
+                    (status, error_message, run_id),
+                )
+
+            return len(expired_jobs)
