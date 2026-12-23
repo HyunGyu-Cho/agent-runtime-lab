@@ -1,16 +1,19 @@
-import json
-
 from uuid import UUID
 
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from app.database import get_connection
-from app.run_repository import create_run, update_run_status
 
 
+# Job 소유권 상실 전용 예외
+class JobOwnershipLostError(RuntimeError):
+    pass
+
+
+# 실행 단계 저장
 def save_step(
-    run_id: UUID,
+    job: dict,
     step_number: int,
     action: dict,
     result,
@@ -18,11 +21,43 @@ def save_step(
     used_tokens: int,
 ) -> dict:
 
+    run_id = job["run_id"]
+
     with get_connection() as conn:
 
         with conn.cursor(row_factory=dict_row) as cursor:
 
-            # 1. 실행 이력 저장
+            # 1. Fencing Token 검증 및 Job 잠금
+            cursor.execute(
+                """
+                SELECT id
+                FROM jobs
+                WHERE id = %s
+                  AND run_id = %s
+                  AND worker_id = %s
+                  AND attempts = %s
+                  AND status = 'RUNNING'
+                  AND lease_expires_at > clock_timestamp()
+                FOR UPDATE
+                """,
+                (
+                    job["id"],
+                    run_id,
+                    job["worker_id"],
+                    job["attempts"],
+                ),
+            )
+
+            owned_job = cursor.fetchone()
+
+            # 소유권 검증 실패
+            if owned_job is None:
+
+                raise JobOwnershipLostError(
+                    "Job ownership lost"
+                )
+
+            # 2. 실행 이력 저장
             cursor.execute(
                 """
                 INSERT INTO run_steps (
@@ -45,7 +80,7 @@ def save_step(
                 ),
             )
 
-            # 2. Run의 현재 실행 상태 갱신
+            # 3. Run의 현재 실행 상태 갱신
             cursor.execute(
                 """
                 UPDATE runs
@@ -69,9 +104,12 @@ def save_step(
 
             updated_run = cursor.fetchone()
 
-            # 3. 상태 충돌 발생 시 예외 처리
+            # 4. 상태 충돌 발생 시 예외 처리
             if updated_run is None:
-                raise RuntimeError("Step update conflict")
+
+                raise RuntimeError(
+                    "Step update conflict"
+                )
 
             return updated_run
 
@@ -94,67 +132,3 @@ def get_steps(run_id: UUID) -> list[dict]:
             )
 
             return cursor.fetchall()
-
-
-# 직접 실행 테스트
-if __name__ == "__main__":
-
-    # Run 생성
-    created_run = create_run("payment")
-
-    run_id = created_run["id"]
-
-    # 실행 상태 변경
-    update_run_status(
-        run_id,
-        "QUEUED",
-        "RUNNING",
-    )
-
-    # Tool 호출 모사
-    action = {
-        "type": "tool_call",
-        "name": "search_logs",
-        "arguments": {
-            "service": "payment",
-        },
-    }
-
-    # Tool 실행 결과 모사
-    result = [
-        "ERROR: Database connection timeout",
-        "ERROR: Failed to acquire connection",
-    ]
-
-    # Context 업데이트
-    context = created_run["context"]
-    context["logs"] = result
-
-    # 실행 이력 저장
-    updated_run = save_step(
-        run_id=run_id,
-        step_number=1,
-        action=action,
-        result=result,
-        context=context,
-        used_tokens=100,
-    )
-
-    print("\n===== UPDATED RUN =====")
-    print(json.dumps(
-        updated_run,
-        indent=4,
-        ensure_ascii=False,
-        default=str,
-    ))
-
-    # 실행 이력 조회
-    steps = get_steps(run_id)
-
-    print("\n===== EXECUTION HISTORY =====")
-    print(json.dumps(
-        steps,
-        indent=4,
-        ensure_ascii=False,
-        default=str,
-    ))

@@ -1,7 +1,5 @@
 import json
 
-from uuid import UUID
-
 from app.llm import FakeLLM
 from app.gateway import execute_tool
 from app.schemas import ToolCall, Finish
@@ -11,7 +9,7 @@ from app.step_repository import save_step
 
 def run(
     service: str,
-    run_id: UUID | None = None,
+    job: dict | None = None,
 ) -> str:
 
     # LLM에게 전달할 Context
@@ -94,6 +92,7 @@ def run(
             raise ValueError("Invalid action type")
 
         print("\n[ACTION]")
+
         print(json.dumps(
             action,
             indent=4,
@@ -112,10 +111,10 @@ def run(
             })
 
             # 최종 실행 단계 DB 저장
-            if run_id is not None:
+            if job is not None:
 
                 save_step(
-                    run_id=run_id,
+                    job=job,
                     step_number=step,
                     action=action,
                     result=result,
@@ -165,16 +164,18 @@ def run(
 
         # 8. Context 업데이트
         if action["name"] == "search_logs":
+
             context["logs"] = result
 
         elif action["name"] == "get_runbook":
+
             context["manual"] = result
 
         # 9. 실행 단계 DB 저장
-        if run_id is not None:
+        if job is not None:
 
             save_step(
-                run_id=run_id,
+                job=job,
                 step_number=step,
                 action=action,
                 result=result,
