@@ -205,6 +205,8 @@ def renew_lease(job: dict) -> bool:
 
             return result is not None
 
+
+# 저장된 STEP은 유지하고 만료된 작업을 회수한다.
 def recover_expired_jobs():
     with get_connection() as conn:
         with conn.cursor() as cur:
@@ -217,7 +219,6 @@ def recover_expired_jobs():
                 WHERE j.status = 'RUNNING'
                   AND j.lease_expires_at <= NOW()
                   AND r.status = 'RUNNING'
-                  AND r.current_step = 0
                 FOR UPDATE OF j, r SKIP LOCKED
                 """
             )

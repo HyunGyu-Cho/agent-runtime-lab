@@ -5,6 +5,7 @@ import threading
 from uuid import uuid4
 
 from app.agent import run
+from app.step_repository import JobOwnershipLostError
 from app.run_repository import get_run
 from app.job_repository import (
     claim_job,
@@ -13,7 +14,6 @@ from app.job_repository import (
     renew_lease,
     recover_expired_jobs,
 )
-from app.step_repository import JobOwnershipLostError
 
 
 WORKER_DELAY = float(os.getenv("WORKER_DELAY", "0"))
@@ -78,6 +78,7 @@ def process_job(job: dict) -> None:
         daemon=True,
     )
 
+    # Heartbeat 시작
     heartbeat_thread.start()
 
     result = None
@@ -109,16 +110,14 @@ def process_job(job: dict) -> None:
             return
 
         # Agent Runtime 실행
-        # Fencing을 위해 Job 전체 전달
         result = run(
             service=service,
             job=job,
+            run_data=run_data,
         )
 
     except JobOwnershipLostError as error:
-
         print(f"[FENCING] {error}")
-
         lease_lost.set()
         return
 
@@ -136,7 +135,7 @@ def process_job(job: dict) -> None:
         # Heartbeat 스레드 종료 대기
         heartbeat_thread.join()
 
-    # 소유권 상실 시 결과 저장 중단
+    # 소유권 상실 또는 갱신 실패 시 결과 저장 중단
     if lease_lost.is_set():
 
         print("[WORKER] Job ownership unavailable")
@@ -174,7 +173,6 @@ def main():
             recovered = recover_expired_jobs()
 
             if recovered > 0:
-
                 print(
                     f"[RECOVERY] {recovered} "
                     f"expired jobs processed"
@@ -183,7 +181,7 @@ def main():
             # 2. 새로운 Job 가져오기
             job = claim_job(worker_id)
 
-            # 3. 작업이 없으면 대기
+            # 3. 처리할 Job이 없으면 1초 대기
             if job is None:
 
                 time.sleep(1)
@@ -201,3 +199,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+    

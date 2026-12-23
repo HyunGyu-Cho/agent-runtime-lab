@@ -1,3 +1,4 @@
+import os
 import json
 
 from app.llm import FakeLLM
@@ -10,6 +11,7 @@ from app.step_repository import save_step
 def run(
     service: str,
     job: dict | None = None,
+    run_data: dict | None = None,
 ) -> str:
 
     # LLM에게 전달할 Context
@@ -46,6 +48,25 @@ def run(
 
     llm = FakeLLM()
     control_plane = ControlPlane()
+
+    # Worker 실행 시 마지막으로 커밋된 체크포인트를 복원한다.
+    # CLI에서 run(service)로 호출하면 빈 Context로 시작한다.
+    if job is not None:
+        if run_data is None or run_data["id"] != job["run_id"]:
+            raise ValueError("Invalid checkpoint")
+
+        context = run_data["context"]
+        control_plane.step = run_data["current_step"]
+        control_plane.used_tokens = run_data["used_tokens"]
+
+        print(f"[RESUME] Current step: {control_plane.step}")
+        print(f"[RESUME] Used tokens: {control_plane.used_tokens}")
+
+        # finish 저장 후 complete_job 호출 전에 중단된 경우
+        history = context["history"]
+        if history and history[-1]["type"] == "finish":
+            print("[RESUME] Using saved answer")
+            return history[-1]["answer"]
 
     while True:
 
@@ -92,7 +113,6 @@ def run(
             raise ValueError("Invalid action type")
 
         print("\n[ACTION]")
-
         print(json.dumps(
             action,
             indent=4,
@@ -164,11 +184,9 @@ def run(
 
         # 8. Context 업데이트
         if action["name"] == "search_logs":
-
             context["logs"] = result
 
         elif action["name"] == "get_runbook":
-
             context["manual"] = result
 
         # 9. 실행 단계 DB 저장
@@ -183,4 +201,11 @@ def run(
                 used_tokens=control_plane.used_tokens,
             )
 
-            print(f"[DB] STEP {step} saved")
+        print(f"[DB] STEP {step} saved")
+
+        # 장애 발생 실험
+        if os.getenv("CRASH_AFTER_STEP") == str(step):
+
+            print(f"[CRASH] STEP {step} 이후 강제 종료", flush=True)
+
+            os._exit(1) 
