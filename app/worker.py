@@ -1,3 +1,4 @@
+import os
 import time
 
 from uuid import uuid4
@@ -11,28 +12,33 @@ from app.job_repository import (
 )
 
 
-# 하나의 Job 처리
+# 실험용 지연 시간
+WORKER_DELAY = float(os.getenv("WORKER_DELAY", "0"))
+
+
 def process_job(job: dict) -> None:
 
-    print(f"\n[JOB ID] {job['id']}")
+    print(f"\n[PID] {os.getpid()}")
+    print(f"[JOB ID] {job['id']}")
     print(f"[RUN ID] {job['run_id']}")
     print(f"[ATTEMPT] {job['attempts']}")
 
     try:
 
-        # 1. Run 조회
         run_data = get_run(job["run_id"])
 
         if run_data is None:
             raise RuntimeError("Run not found")
 
-        # 2. 실행 정보 추출
         service = run_data["service"]
         run_id = run_data["id"]
 
         print(f"[SERVICE] {service}")
 
-        # 3. Agent Runtime 실행
+        # 실험용 지연
+        if WORKER_DELAY > 0:
+            time.sleep(WORKER_DELAY)
+
         result = run(
             service=service,
             run_id=run_id,
@@ -40,40 +46,35 @@ def process_job(job: dict) -> None:
 
     except Exception as error:
 
-        # 4. 실행 실패 처리
         print(f"[JOB FAILED] {error}")
 
         fail_job(job, str(error))
 
     else:
 
-        # 5. 실행 성공 처리
         complete_job(job, result)
 
         print("[JOB COMPLETED]")
 
 
-# Worker 메인 루프
 def main():
 
     worker_id = f"worker-{uuid4()}"
 
     print("===== WORKER STARTED =====")
+    print(f"[PID] {os.getpid()}")
     print(f"[WORKER ID] {worker_id}")
 
     while True:
 
         try:
 
-            # Job 획득
             job = claim_job(worker_id)
 
-            # 실행할 작업이 없는 경우
             if job is None:
                 time.sleep(1)
                 continue
 
-            # Job 처리
             process_job(job)
 
         except Exception as error:
