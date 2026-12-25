@@ -7,6 +7,7 @@ from uuid import uuid4
 from app.agent import run
 from app.step_repository import JobOwnershipLostError
 from app.run_repository import get_run
+
 from app.job_repository import (
     claim_job,
     complete_job,
@@ -44,6 +45,7 @@ def heartbeat_loop(
                 print("[HEARTBEAT] Lease lost")
 
                 lease_lost.set()
+
                 break
 
             print("[HEARTBEAT] Lease renewed")
@@ -53,6 +55,7 @@ def heartbeat_loop(
             print(f"[HEARTBEAT ERROR] {error}")
 
             lease_lost.set()
+
             break
 
     print("[HEARTBEAT STOPPED]")
@@ -69,6 +72,7 @@ def process_job(job: dict) -> None:
 
     # 스레드 간 신호 전달 객체
     stop_event = threading.Event()
+
     lease_lost = threading.Event()
 
     # Heartbeat 스레드 생성
@@ -78,10 +82,10 @@ def process_job(job: dict) -> None:
         daemon=True,
     )
 
-    # Heartbeat 시작
     heartbeat_thread.start()
 
     result = None
+
     error_message = None
 
     try:
@@ -90,6 +94,7 @@ def process_job(job: dict) -> None:
         run_data = get_run(job["run_id"])
 
         if run_data is None:
+
             raise RuntimeError("Run not found")
 
         service = run_data["service"]
@@ -107,6 +112,7 @@ def process_job(job: dict) -> None:
         if lease_lost.is_set():
 
             print("[WORKER] Execution stopped")
+
             return
 
         # Agent Runtime 실행
@@ -116,9 +122,23 @@ def process_job(job: dict) -> None:
             run_data=run_data,
         )
 
+        # 승인 대기 상태인 경우
+        if result is None:
+
+            print(
+                "[WORKER] Waiting for approval, "
+                "job released"
+            )
+
+            # complete_job을 호출하지 않고 종료
+            return
+
     except JobOwnershipLostError as error:
+
         print(f"[FENCING] {error}")
+
         lease_lost.set()
+
         return
 
     except Exception as error:
@@ -129,16 +149,17 @@ def process_job(job: dict) -> None:
 
     finally:
 
-        # Heartbeat 종료 신호 전달
+        # Heartbeat 종료 신호
         stop_event.set()
 
         # Heartbeat 스레드 종료 대기
         heartbeat_thread.join()
 
-    # 소유권 상실 또는 갱신 실패 시 결과 저장 중단
+    # 소유권 상실 시 결과 저장 중단
     if lease_lost.is_set():
 
         print("[WORKER] Job ownership unavailable")
+
         return
 
     # 작업 실패 처리
@@ -162,8 +183,15 @@ def main():
     worker_id = f"worker-{uuid4()}"
 
     print("===== WORKER STARTED =====")
+
     print(f"[PID] {os.getpid()}")
+
     print(f"[WORKER ID] {worker_id}")
+
+    print(
+        f"[APPROVAL_LAB] "
+        f"{os.getenv('APPROVAL_LAB', '0')}"
+    )
 
     while True:
 
@@ -173,6 +201,7 @@ def main():
             recovered = recover_expired_jobs()
 
             if recovered > 0:
+
                 print(
                     f"[RECOVERY] {recovered} "
                     f"expired jobs processed"
@@ -181,10 +210,11 @@ def main():
             # 2. 새로운 Job 가져오기
             job = claim_job(worker_id)
 
-            # 3. 처리할 Job이 없으면 1초 대기
+            # 3. 작업이 없으면 대기
             if job is None:
 
                 time.sleep(1)
+
                 continue
 
             # 4. Job 실행
@@ -199,4 +229,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-    

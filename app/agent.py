@@ -2,17 +2,18 @@ import os
 import json
 
 from app.llm import FakeLLM
-from app.gateway import execute_tool
+from app.gateway import execute_tool, ApprovalRequired
 from app.schemas import ToolCall, Finish
 from app.control_plane import ControlPlane
 from app.step_repository import save_step
+from app.approval_repository import create_approval
 
 
 def run(
     service: str,
     job: dict | None = None,
     run_data: dict | None = None,
-) -> str:
+) -> str | None:
 
     # LLM에게 전달할 Context
     context = {
@@ -44,29 +45,68 @@ def run(
         ],
 
         "requested_service": service,
+
+        "worker_mode": job is not None,
     }
 
     llm = FakeLLM()
+
     control_plane = ControlPlane()
 
-    # Worker 실행 시 마지막으로 커밋된 체크포인트를 복원한다.
-    # CLI에서 run(service)로 호출하면 빈 Context로 시작한다.
+    # Checkpoint 복원
     if job is not None:
+
         if run_data is None or run_data["id"] != job["run_id"]:
+
             raise ValueError("Invalid checkpoint")
 
         context = run_data["context"]
+
         control_plane.step = run_data["current_step"]
+
         control_plane.used_tokens = run_data["used_tokens"]
 
-        print(f"[RESUME] Current step: {control_plane.step}")
-        print(f"[RESUME] Used tokens: {control_plane.used_tokens}")
+        print(
+            f"[RESUME] Current step: "
+            f"{control_plane.step}"
+        )
 
-        # finish 저장 후 complete_job 호출 전에 중단된 경우
+        print(
+            f"[RESUME] Used tokens: "
+            f"{control_plane.used_tokens}"
+        )
+
+        # 최종 답변 저장 이후 장애가 발생한 경우
         history = context["history"]
+
         if history and history[-1]["type"] == "finish":
+
             print("[RESUME] Using saved answer")
+
             return history[-1]["answer"]
+
+        # 최초 실행 시 승인 실습 모드 설정
+        if control_plane.step == 0:
+
+            context["propose_ticket"] = (
+                service == "payment"
+                and os.getenv("APPROVAL_LAB") == "1"
+            )
+
+        # 티켓 생성 요청 권한 추가
+        if (
+            service == "payment"
+            and context.get("propose_ticket")
+        ):
+
+            execution_context["agent_scopes"].append(
+                "ticket:create"
+            )
+
+        print(
+            f"[APPROVAL MODE] "
+            f"{context.get('propose_ticket', False)}"
+        )
 
     while True:
 
@@ -80,6 +120,7 @@ def run(
 
         # 3. 토큰 및 실행 시간 검사
         control_plane.record_tokens(100)
+
         control_plane.check_deadline()
 
         print(f"\n===== STEP {step} =====")
@@ -95,6 +136,7 @@ def run(
 
         # 4. LLM 응답 구조 검증
         if not isinstance(raw_action, dict):
+
             raise ValueError("Invalid LLM response")
 
         if raw_action.get("type") == "tool_call":
@@ -110,9 +152,11 @@ def run(
             ).model_dump()
 
         else:
+
             raise ValueError("Invalid action type")
 
         print("\n[ACTION]")
+
         print(json.dumps(
             action,
             indent=4,
@@ -157,11 +201,35 @@ def run(
         # 6. Tool 실행
         control_plane.check_deadline()
 
-        result = execute_tool(
-            action,
-            execution_context,
-            control_plane.deadline,
-        )
+        try:
+
+            result = execute_tool(
+                action,
+                execution_context,
+                control_plane.deadline,
+            )
+
+        # 사용자 승인이 필요한 경우
+        except ApprovalRequired as pending:
+
+            if job is None:
+
+                raise
+
+            # 승인 요청 DB 저장
+            approval = create_approval(
+                job=job,
+                step_number=step,
+                action=pending.action,
+            )
+
+            print(f"[APPROVAL ID] {approval['id']}")
+
+            print(f"[WAITING_APPROVAL] STEP {step}")
+
+            # 아직 실행이 완료되지 않았으므로
+            # save_step을 호출하지 않고 종료
+            return None
 
         control_plane.check_deadline()
 
@@ -184,10 +252,16 @@ def run(
 
         # 8. Context 업데이트
         if action["name"] == "search_logs":
+
             context["logs"] = result
 
         elif action["name"] == "get_runbook":
+
             context["manual"] = result
+
+        elif action["name"] == "create_ticket":
+
+            context["ticket"] = result
 
         # 9. 실행 단계 DB 저장
         if job is not None:
@@ -201,11 +275,14 @@ def run(
                 used_tokens=control_plane.used_tokens,
             )
 
-        print(f"[DB] STEP {step} saved")
+            print(f"[DB] STEP {step} saved")
 
-        # 장애 발생 실험
-        if os.getenv("CRASH_AFTER_STEP") == str(step):
+            # 기존 장애 발생 실험
+            if os.getenv("CRASH_AFTER_STEP") == str(step):
 
-            print(f"[CRASH] STEP {step} 이후 강제 종료", flush=True)
+                print(
+                    f"[CRASH] STEP {step} 이후 강제 종료",
+                    flush=True,
+                )
 
-            os._exit(1) 
+                os._exit(1)
