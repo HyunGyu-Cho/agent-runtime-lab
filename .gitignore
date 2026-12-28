@@ -37,3 +37,6 @@ logs/
 Thumbs.db
 
 .env
+
+# Local interactive lessons
+/.agent-visuals/
