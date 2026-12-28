@@ -172,7 +172,7 @@ curl -sS "http://127.0.0.1:8000/runs/$run_id" | uv run python -m json.tool
 uv run python -m pytest -v
 ```
 
-전체 테스트 86개가 통과했습니다. PostgreSQL이 켜져 있으면 임시 DB `agent_runtime_test`를 만들어 승인 흐름까지 검사하고 삭제합니다. 연결할 수 없으면 해당 테스트는 건너뜁니다. 아래는 별도로 진행한 로컬 실험입니다.
+전체 테스트 88개가 통과했습니다. PostgreSQL이 켜져 있으면 임시 DB `agent_runtime_test`를 만들어 승인 흐름까지 검사하고 삭제합니다. 연결할 수 없으면 해당 테스트는 건너뜁니다. 아래는 별도로 진행한 로컬 실험입니다.
 
 | 실험 | 관찰 결과 |
 | --- | --- |

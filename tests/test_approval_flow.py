@@ -276,7 +276,24 @@ def test_rejected_run_is_cancelled(db):
     assert query("SELECT * FROM tickets") == []
 
 
-# ===== C4. 유효하지 않은 승인 차단 (DB 불필요) =====
+# ===== C4. 승인 전에는 실행하지 않는다 =====
+
+def test_waiting_run_is_not_claimed(db):
+
+    run_id, _ = request_ticket_approval()
+
+    assert work_once("worker-b") is None
+
+    assert get_run(run_id)["status"] == "WAITING_APPROVAL"
+
+    assert query("SELECT status FROM jobs") == [
+        {"status": "WAITING_APPROVAL"}
+    ]
+
+    assert query("SELECT * FROM tickets") == []
+
+
+# 유효하지 않은 승인 차단 (DB 불필요)
 
 @pytest.fixture
 def ticket_tool(monkeypatch):
@@ -382,6 +399,34 @@ def test_approval_on_third_attempt_can_resume(db):
     assert work_once("worker-b") is not None, "approved job is stuck"
 
     assert_completed(run_id)
+
+
+# 승인 전후로 한 번씩 만료되면 시도는 세 번이지만 만료는 두 번이다.
+def test_expiration_before_and_after_approval_can_resume(db):
+
+    run_id = create_run("payment")["id"]
+
+    assert claim_job("worker-crash") is not None
+
+    expire_lease()
+
+    work_once("worker-a")
+
+    [approval] = query("SELECT * FROM approvals")
+
+    approve_approval(approval["id"], "tester")
+
+    assert claim_job("worker-crash")["attempts"] == 3
+
+    expire_lease()
+
+    assert work_once("worker-b") is not None, "run failed too early"
+
+    assert_completed(run_id)
+
+    assert query("SELECT failure_count FROM jobs") == [
+        {"failure_count": 2}
+    ]
 
 
 def test_third_expiration_fails_run(db):
