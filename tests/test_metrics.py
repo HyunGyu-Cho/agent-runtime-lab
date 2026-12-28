@@ -1,4 +1,6 @@
 import json
+import signal
+import subprocess
 import sys
 import time
 
@@ -13,7 +15,7 @@ from app.storage.job_repository import claim_job, recover_expired_jobs
 from app.storage.run_repository import create_run, get_run
 from app.worker import process_job
 
-from conftest import expire_lease, query, request_ticket_approval, work_once
+from conftest import ROOT, expire_lease, query, request_ticket_approval, work_once
 
 
 def read_events(capsys, name=None):
@@ -456,3 +458,109 @@ def test_new_connections_are_summed_per_sampler():
         "limit": 100,
         "new": 15,
     }
+
+
+# ===== 끝낼 때 마지막 표본 =====
+
+# 첫 표본과 종료 사이에 열린 연결도 기록해야 한다.
+@pytest.mark.parametrize("stop_signal", [signal.SIGINT, signal.SIGTERM])
+def test_sampler_records_last_sample_when_stopped(db, stop_signal):
+
+    # 주기가 길어 두 번째 정기 표본은 나오지 않는다.
+    process = subprocess.Popen(
+        [sys.executable, "-m", "app.metrics", "sample", "--interval", "60"],
+        cwd=ROOT,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+    opened = []
+
+    try:
+
+        lines = [process.stderr.readline()]
+
+        while "db_connections" not in lines[-1]:
+
+            assert lines[-1], "수집기가 표본 없이 종료됨"
+
+            lines.append(process.stderr.readline())
+
+        time.sleep(0.5)
+
+        opened = [get_connection() for _ in range(3)]
+
+        process.send_signal(stop_signal)
+
+        _, rest = process.communicate(timeout=10)
+
+    finally:
+
+        process.kill()
+
+        for conn in opened:
+            conn.close()
+
+    events, skipped = metrics.parse_lines(lines + rest.splitlines())
+
+    samples = [e for e in events if e["event"] == "db_connections"]
+
+    assert process.returncode == 0
+
+    assert skipped == 0
+
+    assert len(samples) == 2
+
+    assert samples[-1]["connections"] - samples[0]["connections"] == 3
+
+
+# ===== 대기 중인 Job 수 =====
+
+def test_queued_jobs_match_database(db, capsys):
+
+    for _ in range(3):
+        create_run("order")
+
+    with metrics.open_sampler() as sampler:
+
+        metrics.record_sample(sampler, "s")
+
+        claim_job("worker")
+
+        metrics.record_sample(sampler, "s")
+
+    events = read_events(capsys)
+
+    counts = [
+        e["queued_jobs"] for e in events if e["event"] == "job_queue"
+    ]
+
+    [row] = query("SELECT COUNT(*) AS n FROM jobs WHERE status = 'QUEUED'")
+
+    assert counts == [3, 2]
+
+    assert counts[-1] == row["n"]
+
+    summary = metrics.summarize(events)
+
+    assert summary["queue"] == {"peak": 3, "last": 2}
+
+    assert "대기 중인 Job: 마지막 2건 · 최대 3건" in (
+        metrics.format_report(summary, 0)
+    )
+
+
+# 대기 Job 수를 기록하기 전의 로그도 읽는다.
+def test_old_logs_have_no_queue_size():
+
+    events, skipped = metrics.parse_lines(
+        [json.dumps(sample_event("a", 2, 100))]
+    )
+
+    assert skipped == 0
+
+    summary = metrics.summarize(events)
+
+    assert summary["queue"] is None
+
+    assert "대기 중인 Job: N/A" in metrics.format_report(summary, 0)

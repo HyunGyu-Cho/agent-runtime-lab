@@ -32,6 +32,9 @@ REQUIRED_FIELDS = {
         "max_connections": int,
         "sessions": int,
     },
+    "job_queue": {
+        "queued_jobs": int,
+    },
 }
 
 
@@ -81,12 +84,39 @@ def sample(conn) -> dict:
     }
 
 
-# 중지할 때까지 주기적으로 기록
+# 아직 Worker가 가져가지 않은 Job 수 조회
+def count_queued_jobs(conn) -> int:
+
+    return conn.execute(
+        "SELECT COUNT(*) FROM jobs WHERE status = 'QUEUED'"
+    ).fetchone()[0]
+
+
+# 표본 하나 기록
+def record_sample(conn, sampler_id: str) -> None:
+
+    emit("db_connections", sampler_id=sampler_id, **sample(conn))
+
+    emit(
+        "job_queue",
+        sampler_id=sampler_id,
+        queued_jobs=count_queued_jobs(conn),
+    )
+
+
+# 중지할 때까지 주기적으로 기록하고, 끝낼 때 한 번 더 기록
 def run_sampler(interval: float) -> None:
 
+    stopped = False
+
+    # 조회 도중 중단되지 않도록 예외 대신 표시만 남긴다.
     def stop(signum, frame):
 
-        raise KeyboardInterrupt
+        nonlocal stopped
+
+        stopped = True
+
+    signal.signal(signal.SIGINT, stop)
 
     signal.signal(signal.SIGTERM, stop)
 
@@ -94,21 +124,23 @@ def run_sampler(interval: float) -> None:
 
     with open_sampler() as conn:
 
-        try:
+        while not stopped:
 
-            while True:
+            record_sample(conn, sampler_id)
 
-                emit(
-                    "db_connections",
-                    sampler_id=sampler_id,
-                    **sample(conn),
-                )
+            wake_at = time.monotonic() + interval
 
-                time.sleep(interval)
+            # 주기가 길어도 종료 요청에 바로 반응하도록 나눠서 기다린다.
+            while not stopped:
 
-        except KeyboardInterrupt:
+                remaining = wake_at - time.monotonic()
 
-            pass
+                if remaining <= 0:
+                    break
+
+                time.sleep(min(remaining, 0.1))
+
+        record_sample(conn, sampler_id)
 
 
 # ===== 집계 =====
@@ -192,6 +224,19 @@ def summarize_connections(events: list[dict]) -> dict | None:
     }
 
 
+def summarize_queue(events: list[dict]) -> dict | None:
+
+    if not events:
+        return None
+
+    counts = [event["queued_jobs"] for event in events]
+
+    return {
+        "peak": max(counts),
+        "last": counts[-1],
+    }
+
+
 def summarize(events: list[dict]) -> dict:
 
     by_name = {name: [] for name in REQUIRED_FIELDS}
@@ -236,6 +281,7 @@ def summarize(events: list[dict]) -> dict:
         "failure_rate": len(failed) / total if total else None,
         "lease_expirations": len(expired),
         "db": summarize_connections(by_name["db_connections"]),
+        "queue": summarize_queue(by_name["job_queue"]),
     }
 
 
@@ -272,6 +318,13 @@ def format_report(summary: dict, skipped: int) -> str:
             f"신규 {db['new']}회 · 표본 {db['samples']}개"
         )
 
+    queue = summary["queue"]
+
+    if queue is None:
+        queue_text = "N/A (수집 기록 없음)"
+    else:
+        queue_text = f"마지막 {queue['last']}건 · 최대 {queue['peak']}건"
+
     outcomes = ", ".join(
         f"{name} {count}"
         for name, count in sorted(summary["outcomes"].items())
@@ -279,6 +332,7 @@ def format_report(summary: dict, skipped: int) -> str:
 
     return "\n".join([
         f"대기 시간: {format_stats(summary['wait'])}",
+        f"대기 중인 Job: {queue_text}",
         f"처리 시간: {format_stats(summary['processing'])}",
         f"실패율: {rate_text}",
         f"DB 연결: {db_text}",
@@ -305,7 +359,7 @@ def main(argv: list[str] | None = None) -> None:
     commands = parser.add_subparsers(dest="command", required=True)
 
     sample_parser = commands.add_parser(
-        "sample", help="DB 연결 수를 주기적으로 기록"
+        "sample", help="DB 연결 수와 대기 중인 Job 수를 주기적으로 기록"
     )
 
     sample_parser.add_argument(

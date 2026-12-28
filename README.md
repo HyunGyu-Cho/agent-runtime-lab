@@ -10,16 +10,17 @@
 
 **최종 목표:** 실제로 재현한 장애를 AI가 분석하고, 사람의 승인을 받아 안전하게 복구하는 백엔드를 만듭니다.
 
-**현재: Stage 5-1 완료 · 다음 Stage 5-2**
+**현재: Stage 5-2 완료 · 다음 Stage 5-3**
 
 - **되는 것:** 모의 장애 데이터를 분석해 보고서를 작성합니다. Worker가 종료돼도 다른 Worker가 저장된 단계부터 이어서 실행합니다.
 - **승인 후 실행:** 사람이 승인하면 작업을 재개하고, 중간에 Worker가 종료돼도 티켓을 한 번만 생성합니다.
 - **측정:** 대기 시간, 처리 시간, 실패율, DB 연결 수를 로그에서 집계합니다.
+- **부하 실험:** Worker 8개, 초당 약 27건에서 처리량이 멈춥니다. DB에 매번 새로 연결하는 데 CPU를 가장 많이 씁니다.
 - **아직 아닌 것:** 실제 LLM과 실제 장애 데이터는 연결하지 않았습니다. 규칙 기반 `FakeLLM`을 사용하므로 외부 LLM API 키 없이 실행할 수 있습니다.
 
 단계별 계획과 완료 기준은 [전체 로드맵](docs/ROADMAP.md)에 있습니다.
 
-[실행 흐름](#실행-흐름) · [로컬 실행](#로컬-실행) · [장애 복구 실험](#장애-복구-실험) · [승인 후 재개 실험](#승인-후-재개-실험) · [측정](#측정)
+[실행 흐름](#실행-흐름) · [로컬 실행](#로컬-실행) · [장애 복구 실험](#장애-복구-실험) · [승인 후 재개 실험](#승인-후-재개-실험) · [측정](#측정) · [부하 실험](#부하-실험)
 
 ## 실행 흐름
 
@@ -173,7 +174,7 @@ curl -sS "http://127.0.0.1:8000/runs/$run_id" | uv run python -m json.tool
 uv run python -m pytest -v
 ```
 
-전체 테스트 106개가 통과했습니다. PostgreSQL이 켜져 있으면 임시 DB `agent_runtime_test`를 만들어 승인 흐름과 측정까지 검사하고 삭제합니다. 연결할 수 없으면 해당 테스트는 건너뜁니다. 아래는 별도로 진행한 로컬 실험입니다.
+전체 테스트 110개가 통과했습니다. PostgreSQL이 켜져 있으면 임시 DB `agent_runtime_test`를 만들어 승인 흐름과 측정까지 검사하고 삭제합니다. 연결할 수 없으면 해당 테스트는 건너뜁니다. 아래는 별도로 진행한 로컬 실험입니다.
 
 | 실험 | 관찰 결과 |
 | --- | --- |
@@ -213,7 +214,7 @@ mkdir -p logs
 # Worker마다 다른 파일에 기록
 uv run python -m app.worker 2> logs/worker-1.jsonl
 
-# DB 연결 수를 0.5초마다 기록. 끝낼 때 Ctrl+C
+# DB 연결 수와 대기 중인 Job 수를 0.5초마다 기록. 끝낼 때 Ctrl+C
 uv run python -m app.metrics sample 2> logs/db.jsonl
 
 # 요청을 보낸 뒤 집계
@@ -228,8 +229,40 @@ uv run python -m app.metrics report logs/worker-1.jsonl logs/db.jsonl
 | 처리 시간 | Worker가 가져간 뒤 완료·실패·승인 대기로 바뀔 때까지. 재시도는 따로 셉니다. |
 | 실패율 | `FAILED` ÷ (`COMPLETED` + `FAILED`). 승인 거절은 제외합니다. |
 | DB 연결 수 | 표본 중 최대 동시 연결 수와 수집하는 동안 새로 맺은 연결 수. 수집기 자신은 제외합니다. |
+| 대기 중인 Job | 아직 `QUEUED`인 Job의 마지막 값과 최대값. 대기 시간은 Worker가 가져간 Job만 세므로 함께 봅니다. |
 
 - 연결이 표본 사이에 열렸다 닫히면 최대 동시 연결 수에 잡히지 않습니다. 새로 맺은 연결 수와 함께 보세요.
+- 수집을 끝낼 때 표본을 한 번 더 남깁니다. Worker를 먼저 끝내고 수집기를 끝내세요.
+- Compose의 healthcheck는 `postgres` DB에 접속하므로 신규 연결 수에 섞이지 않습니다. 이전 설정으로 만든 컨테이너는 `docker compose up -d --wait`로 다시 만듭니다.
 - 같은 DB에 접속한 `psql` 같은 다른 프로그램의 연결도 포함됩니다.
 - 강제 종료된 Worker의 처리 시간은 남지 않습니다. 다른 Worker가 회수할 때 `Lease 만료`로 셉니다.
 - 이벤트에는 ID와 예외 종류만 남기고 오류 원문, Context, 도구 인자는 기록하지 않습니다.
+
+## 부하 실험
+
+[load_lab.py](experiments/load_lab.py)는 전용 DB `agent_runtime_load`를 만들어 실험합니다. 다른 DB에 연결되면 Worker를 켜지 않고 멈춥니다. 같은 PostgreSQL 서버를 쓰므로 실험 중에는 개발 DB도 느려질 수 있습니다.
+
+```bash
+uv run python -m experiments.load_lab setup
+
+# Worker 수 늘리기, 동시 요청 늘리기
+uv run python -m experiments.load_lab workers
+uv run python -m experiments.load_lab api
+
+# 초당 28건의 50, 80, 120%로 요청
+uv run python -m experiments.load_lab combined --workers 8 --limit 28
+
+# 연결 재사용, WAL 동기화 끄기와 비교
+uv run python -m experiments.load_lab compare --workers 8
+
+uv run python -m experiments.load_lab drop
+```
+
+한 번에 하나씩 실행하세요. 동시에 돌리면 서로 CPU를 빼앗아 결과가 달라집니다. 원본 로그는 `logs/load/`에 남습니다.
+
+| Worker 8개 | 초당 완료 (3회 중앙값) |
+| --- | --- |
+| 요청 1건에 DB를 9번 새로 연결 (현재) | 26.5건 |
+| 연결을 재사용 (비교용) | 93.3건 |
+
+전체 측정값과 한계는 [T-004](docs/tasks/T-004.md)에 있습니다.
