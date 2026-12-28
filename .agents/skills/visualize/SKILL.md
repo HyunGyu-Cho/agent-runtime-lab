@@ -29,8 +29,8 @@ python3 .agents/skills/visualize/render.py --open <<'LESSON_JSON'
   "right":{"name":"작업 큐","role":"워커가 가져갈 일","keys":["상태","시도 수"]},
   "relation":"같은 요청을 두 시점에 관찰해 보자.",
   "scenarios":[{"label":"워커 시작","steps":[
-    {"tab":"접수","title":"접수 번호가 도착했어","text":"워커가 꺼져 있어도 서버는 요청을 저장할 수 있어.","left":["202","QUEUED"],"right":["QUEUED","0"],"source":"app/run_repository.py · create_run"},
-    {"tab":"워커 선점","title":"워커가 일을 가져갔어","text":"다시 조회하면 작업이 시작된 걸 볼 수 있어.","left":["200","RUNNING"],"right":["RUNNING","1"],"source":"app/job_repository.py · claim_job"}
+    {"tab":"접수","title":"접수 번호가 도착했어","text":"워커가 꺼져 있어도 서버는 요청을 저장할 수 있어.","left":["202","QUEUED"],"right":["QUEUED","0"],"source":"app/storage/run_repository.py · create_run"},
+    {"tab":"워커 선점","title":"워커가 일을 가져갔어","text":"다시 조회하면 작업이 시작된 걸 볼 수 있어.","left":["200","RUNNING"],"right":["RUNNING","1"],"source":"app/storage/job_repository.py · claim_job"}
   ]}],
   "note":"설명용 예시이며 실제 서버에 연결하지 않아."
 }

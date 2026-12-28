@@ -1,4 +1,4 @@
-from app import ticket_repository
+from app.storage import ticket_repository
 
 
 def search_logs(service: str) -> list[str]:

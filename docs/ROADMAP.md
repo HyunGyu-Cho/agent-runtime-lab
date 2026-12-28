@@ -37,11 +37,11 @@
 
 | 영역 | 항목 | 상태 | 근거 또는 빈틈 |
 | --- | --- | --- | --- |
-| 동시성·정합성 | 작업 중복 획득 방지 | ● | [`claim_job`](../app/job_repository.py)의 `FOR UPDATE SKIP LOCKED` |
-| | 이전 Worker의 단계 저장 차단 | ● | [`save_step`](../app/step_repository.py)의 소유권 검사 |
-| | 티켓 중복 생성 방지 | ● | 승인 기록의 멱등성 키를 [`ticket_repository.py`](../app/ticket_repository.py)에 전달 |
+| 동시성·정합성 | 작업 중복 획득 방지 | ● | [`claim_job`](../app/storage/job_repository.py)의 `FOR UPDATE SKIP LOCKED` |
+| | 이전 Worker의 단계 저장 차단 | ● | [`save_step`](../app/storage/step_repository.py)의 소유권 검사 |
+| | 티켓 중복 생성 방지 | ● | 승인 기록의 멱등성 키를 [`ticket_repository.py`](../app/storage/ticket_repository.py)에 전달 |
 | | 요청 중복 접수 방지 | ○ | `POST /runs`를 다시 보내면 새 Run이 생김 |
-| 데이터베이스 | 트랜잭션과 제약 조건 | ● | [`create_run`](../app/run_repository.py), [`sql/`](../sql) |
+| 데이터베이스 | 트랜잭션과 제약 조건 | ● | [`create_run`](../app/storage/run_repository.py), [`sql/`](../sql) |
 | | 작업 큐 인덱스 | ● | [`003_create_jobs.sql`](../sql/003_create_jobs.sql) |
 | | 실행 계획 분석, 백업, 복제 | ○ | |
 
@@ -50,17 +50,17 @@
 | 영역 | 항목 | 상태 | 근거 또는 빈틈 |
 | --- | --- | --- | --- |
 | 처리 용량 | 부하 테스트, 한계 처리량 | ○ | |
-| 서버 자원 | 도구 실행 스레드 제한 | ◐ | [`gateway.py`](../app/gateway.py)에서 4개로 제한. 시간이 초과돼도 실행 중인 스레드는 계속 점유될 수 있음 |
+| 서버 자원 | 도구 실행 스레드 제한 | ◐ | [`gateway.py`](../app/runtime/gateway.py)에서 4개로 제한. 시간이 초과돼도 실행 중인 스레드는 계속 점유될 수 있음 |
 | | DB 연결 풀 | ○ | `get_connection`이 호출마다 새로 연결함 |
-| 네트워크 | DB 연결과 도구 실행 시간 제한 | ● | [`database.py`](../app/database.py), [`gateway.py`](../app/gateway.py) |
+| 네트워크 | DB 연결과 도구 실행 시간 제한 | ● | [`database.py`](../app/storage/database.py), [`gateway.py`](../app/runtime/gateway.py) |
 | | 로드밸런서, 다중 API 서버 | ○ | |
 
 ### C. 고장 나도 살아나는가?
 
 | 영역 | 항목 | 상태 | 근거 또는 빈틈 |
 | --- | --- | --- | --- |
-| 장애 대응 | Worker 종료 후 이어서 실행 | ● | [`recover_expired_jobs`](../app/job_repository.py)와 [`agent.py`](../app/agent.py)의 체크포인트 복원 |
-| | 승인 후 이어서 실행 | ● | [`agent.py`](../app/agent.py)가 [`approval_repository.py`](../app/approval_repository.py)에 저장된 행동을 실행. [`test_approval_flow.py`](../tests/test_approval_flow.py)로 검증 |
+| 장애 대응 | Worker 종료 후 이어서 실행 | ● | [`recover_expired_jobs`](../app/storage/job_repository.py)와 [`agent.py`](../app/runtime/agent.py)의 체크포인트 복원 |
+| | 승인 후 이어서 실행 | ● | [`agent.py`](../app/runtime/agent.py)가 [`approval_repository.py`](../app/storage/approval_repository.py)에 저장된 행동을 실행. [`test_approval_flow.py`](../tests/test_approval_flow.py)로 검증 |
 | | 일시적 오류 재시도, backoff, circuit breaker | ○ | 실행 중 예외가 나면 바로 `FAILED`로 처리함 |
 | 관측성 | 단계별 실행 이력 | ● | [`run_steps`](../sql/002_create_run_steps.sql) |
 | | 구조화 로그, 메트릭, 알림 | ○ | Worker 로그는 `print`로 출력함 |
@@ -69,7 +69,7 @@
 
 | 영역 | 항목 | 상태 | 근거 또는 빈틈 |
 | --- | --- | --- | --- |
-| 보안 | 도구별 권한 검사 | ● | [`gateway.py`](../app/gateway.py) |
+| 보안 | 도구별 권한 검사 | ● | [`gateway.py`](../app/runtime/gateway.py) |
 | | API 인증 | ○ | 승인자 이름도 요청에 적힌 값을 그대로 저장함 |
 | 배포 | CI/CD, graceful shutdown, 롤백 | ○ | |
 | 비용 | 자원 사용량에 따른 비용 판단 | ○ | 측정값이 생긴 뒤 다룸 |

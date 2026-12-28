@@ -2,7 +2,7 @@ import json
 
 from psycopg.rows import dict_row
 
-from app.database import get_connection
+from app.storage.database import get_connection
 
 
 def create_ticket(

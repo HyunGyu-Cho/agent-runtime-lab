@@ -34,11 +34,11 @@ Python 3.12, uv, FastAPI, PostgreSQL을 사용한다. 아래 경로는 `app/` �
 
 | 작업 | 먼저 볼 파일 |
 | --- | --- |
-| 실행 한도와 실패 처리 | `agent.py`, `control_plane.py` |
-| 도구 입력과 권한 | `gateway.py`, `registry.py`, `schemas.py` |
-| 승인과 상태 전이 | `state_machine.py`, `approval_repository.py`, `api.py` |
-| 워커 재시도와 중복 처리 | `worker.py`, `job_repository.py`, `step_repository.py` |
-| DB 제약과 트랜잭션 | `*_repository.py`와 저장소 루트의 `sql/` |
+| 실행 한도와 실패 처리 | `runtime/agent.py`, `runtime/control_plane.py` |
+| 도구 입력과 권한 | `runtime/gateway.py`, `runtime/registry.py`, `runtime/schemas.py` |
+| 승인과 상태 전이 | `storage/state_machine.py`, `storage/approval_repository.py`, `api.py` |
+| 워커 재시도와 중복 처리 | `worker.py`, `storage/job_repository.py`, `storage/step_repository.py` |
+| DB 제약과 트랜잭션 | `storage/*_repository.py`와 저장소 루트의 `sql/` |
 
 요구사항이 모호하면 관련 PRD를, 설계 배경이 필요하면 해당 ADR을 찾아본다. 문서와 코드가 다르면 차이를 알린다.
 

@@ -5,8 +5,8 @@ import pytest
 from unittest.mock import Mock
 from pydantic import ValidationError
 
-from app.gateway import execute_tool
-from app.registry import TOOL_REGISTRY
+from app.runtime.gateway import execute_tool
+from app.runtime.registry import TOOL_REGISTRY
 
 
 @pytest.fixture
@@ -208,7 +208,7 @@ def test_approval_rejected(
     )
 
     monkeypatch.setattr(
-        "app.gateway.request_approval",
+        "app.runtime.gateway.request_approval",
         lambda name, args: False,
     )
 
@@ -242,7 +242,7 @@ def test_approval_accepted(
     })
 
     monkeypatch.setattr(
-        "app.gateway.request_approval",
+        "app.runtime.gateway.request_approval",
         mock_approval,
     )
 

@@ -17,13 +17,13 @@ import uvicorn
 from psycopg.rows import dict_row
 
 from app.api import app
-from app.approval_repository import approve_approval, reject_approval
-from app.database import get_connection
-from app.gateway import ApprovalRequired, execute_tool
-from app.job_repository import claim_job, recover_expired_jobs
-from app.llm import FakeLLM
-from app.registry import TOOL_REGISTRY
-from app.run_repository import create_run, get_run
+from app.storage.approval_repository import approve_approval, reject_approval
+from app.storage.database import get_connection
+from app.runtime.gateway import ApprovalRequired, execute_tool
+from app.storage.job_repository import claim_job, recover_expired_jobs
+from app.runtime.llm import FakeLLM
+from app.runtime.registry import TOOL_REGISTRY
+from app.storage.run_repository import create_run, get_run
 from app.worker import process_job
 
 
@@ -203,7 +203,7 @@ def test_resume_executes_the_approved_action(db, monkeypatch):
 
         return action
 
-    monkeypatch.setattr("app.agent.FakeLLM.decide", changed_decide)
+    monkeypatch.setattr("app.runtime.agent.FakeLLM.decide", changed_decide)
 
     work_once("worker-b")
 
@@ -214,18 +214,18 @@ def test_resume_executes_the_approved_action(db, monkeypatch):
 
 CRASH_WORKER = """
 import os
-import app.agent
-from app.job_repository import claim_job
+import app.runtime.agent
+from app.storage.job_repository import claim_job
 from app.worker import process_job
 
-original = app.agent.save_step
+original = app.runtime.agent.save_step
 
 def crash_before_save(**kwargs):
     if kwargs["action"].get("name") == "create_ticket":
         os._exit(42)
     return original(**kwargs)
 
-app.agent.save_step = crash_before_save
+app.runtime.agent.save_step = crash_before_save
 process_job(claim_job("worker-crash"))
 """
 

@@ -37,7 +37,7 @@ FastAPI는 접수 단계에서 `run_id`를 반환합니다. 이후 Worker가 독
 
 ### Stage 1–2 · 다음 행동을 누가 결정하고 실행하는가
 
-[FakeLLM](app/llm.py)은 현재 Context를 읽고 다음 행동을 제안합니다. [Agent](app/agent.py)는 응답 형식을 검증하고, [Tool Gateway](app/gateway.py)는 호출 권한과 인자를 검사한 뒤 도구를 실행합니다.
+[FakeLLM](app/runtime/llm.py)은 현재 Context를 읽고 다음 행동을 제안합니다. [Agent](app/runtime/agent.py)는 응답 형식을 검증하고, [Tool Gateway](app/runtime/gateway.py)는 호출 권한과 인자를 검사한 뒤 도구를 실행합니다.
 
 | 단계 | 행동 | `payment` 실행 결과 |
 | --- | --- | --- |
@@ -45,8 +45,8 @@ FastAPI는 접수 단계에서 `run_id`를 반환합니다. 이후 Worker가 독
 | 2 | `get_runbook` | `database_timeout` 대응 절차를 `context.manual`에 저장 |
 | 3 | `finish` | 로그와 대응 절차를 합친 보고서를 반환 |
 
-- [Control Plane](app/control_plane.py)은 최대 5단계, 2,000토큰, 30초의 실행 제한을 적용합니다. 현재 토큰은 단계당 100으로 모의 계산합니다.
-- [Gateway](app/gateway.py)는 사용자와 Agent의 권한, 요청 대상 서비스, 도구 실행 시간, 결과 크기를 검사합니다. 쓰기 도구는 CLI에서는 직접, Worker에서는 API로 승인을 받아야 실행됩니다. 기본 장애 분석은 조회 도구만 사용합니다.
+- [Control Plane](app/runtime/control_plane.py)은 최대 5단계, 2,000토큰, 30초의 실행 제한을 적용합니다. 현재 토큰은 단계당 100으로 모의 계산합니다.
+- [Gateway](app/runtime/gateway.py)는 사용자와 Agent의 권한, 요청 대상 서비스, 도구 실행 시간, 결과 크기를 검사합니다. 쓰기 도구는 CLI에서는 직접, Worker에서는 API로 승인을 받아야 실행됩니다. 기본 장애 분석은 조회 도구만 사용합니다.
 
 ### Stage 3 · 어디까지 실행했는지 어떻게 기억하는가
 
@@ -56,7 +56,7 @@ FastAPI는 접수 단계에서 `run_id`를 반환합니다. 이후 Worker가 독
 | [jobs](sql/003_create_jobs.sql) | Worker ID, 시도 횟수, 소유권 만료 시각 | 누가 이 작업을 실행할 수 있는가 |
 | [run_steps](sql/002_create_run_steps.sql) | 단계별 행동, 도구 인자와 결과 | 각 단계에서 무엇을 실행했는가 |
 
-[Run 생성](app/run_repository.py) 시 `runs`와 `jobs`를 하나의 트랜잭션으로 등록합니다. [단계 저장](app/step_repository.py) 시에도 실행 이력 추가와 Run 갱신을 함께 커밋합니다. 같은 Run의 단계 번호는 중복될 수 없습니다.
+[Run 생성](app/storage/run_repository.py) 시 `runs`와 `jobs`를 하나의 트랜잭션으로 등록합니다. [단계 저장](app/storage/step_repository.py) 시에도 실행 이력 추가와 Run 갱신을 함께 커밋합니다. 같은 Run의 단계 번호는 중복될 수 없습니다.
 
 **STEP 2를 저장한 직후 Worker A가 종료된 경우**
 
@@ -69,7 +69,7 @@ FastAPI는 접수 단계에서 `run_id`를 반환합니다. 이후 Worker가 독
 | 5 | Worker B | `RUNNING` | 2 | 같은 Job을 획득하고 STEP 2와 누적 200토큰을 복원합니다. |
 | 6 | Worker B | `COMPLETED` | 2 | STEP 3에서 보고서를 작성하고 누적 300토큰으로 마칩니다. |
 
-[Worker](app/worker.py)와 [Job 저장소](app/job_repository.py)가 적용하는 규칙은 다음과 같습니다.
+[Worker](app/worker.py)와 [Job 저장소](app/storage/job_repository.py)가 적용하는 규칙은 다음과 같습니다.
 
 - **Claim** — `FOR UPDATE SKIP LOCKED`로 다른 Worker가 잠근 행을 건너뜁니다. 획득 시 `attempts`가 증가합니다.
 - **Lease와 Heartbeat** — 소유권은 30초간 유효하며 별도 스레드가 10초마다 갱신합니다.
@@ -102,7 +102,7 @@ POSTGRES_PORT=15432
 
 ```bash
 docker compose up -d --wait
-uv run python -m app.database
+uv run python -m app.storage.database
 ```
 
 빈 데이터베이스에서만 `sql/`의 파일을 번호 순서대로 한 번 실행합니다. Compose는 PostgreSQL을 시작하고 테이블은 SQL로 생성합니다.

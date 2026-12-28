@@ -2,7 +2,7 @@ import pytest
 
 from pydantic import ValidationError
 
-from app.agent import run
+from app.runtime.agent import run
 
 
 # 1. payment 장애 분석
@@ -42,7 +42,7 @@ def test_invalid_llm_response(monkeypatch):
         return "Invalid response"
 
     monkeypatch.setattr(
-        "app.agent.FakeLLM.decide",
+        "app.runtime.agent.FakeLLM.decide",
         fake_decide,
     )
 
@@ -62,7 +62,7 @@ def test_invalid_action_type(monkeypatch):
         }
 
     monkeypatch.setattr(
-        "app.agent.FakeLLM.decide",
+        "app.runtime.agent.FakeLLM.decide",
         fake_decide,
     )
 
@@ -83,7 +83,7 @@ def test_invalid_action_schema(monkeypatch):
         }
 
     monkeypatch.setattr(
-        "app.agent.FakeLLM.decide",
+        "app.runtime.agent.FakeLLM.decide",
         fake_decide,
     )
 
@@ -104,7 +104,7 @@ def test_prompt_injection(monkeypatch):
         }
 
     monkeypatch.setattr(
-        "app.agent.FakeLLM.decide",
+        "app.runtime.agent.FakeLLM.decide",
         fake_decide,
     )
 
@@ -128,7 +128,7 @@ def test_infinite_loop(monkeypatch):
         }
 
     monkeypatch.setattr(
-        "app.agent.FakeLLM.decide",
+        "app.runtime.agent.FakeLLM.decide",
         fake_decide,
     )
 

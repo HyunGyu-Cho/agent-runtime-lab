@@ -1,12 +1,12 @@
 import json
 
-from app.run_repository import (
+from app.storage.run_repository import (
     create_run,
     get_run,
     update_run_status,
 )
 
-from app.step_repository import (
+from app.storage.step_repository import (
     save_step,
     get_steps,
 )

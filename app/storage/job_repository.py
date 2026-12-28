@@ -1,7 +1,7 @@
 from psycopg.rows import dict_row
 
-from app.database import get_connection
-from app.state_machine import validate_transition
+from app.storage.database import get_connection
+from app.storage.state_machine import validate_transition
 
 
 # 1. Worker가 실행할 Job 획득

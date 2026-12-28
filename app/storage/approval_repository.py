@@ -3,9 +3,9 @@ from uuid import UUID
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from app.database import get_connection
-from app.state_machine import validate_transition
-from app.step_repository import JobOwnershipLostError
+from app.storage.database import get_connection
+from app.storage.state_machine import validate_transition
+from app.storage.step_repository import JobOwnershipLostError
 
 
 # 승인 상태 충돌 예외

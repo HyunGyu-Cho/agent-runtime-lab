@@ -3,8 +3,8 @@ import time
 
 from concurrent.futures import ThreadPoolExecutor
 
-from app.registry import get_tool
-from app.approval import request_approval
+from app.runtime.registry import get_tool
+from app.runtime.approval import request_approval
 
 
 executor = ThreadPoolExecutor(max_workers=4)

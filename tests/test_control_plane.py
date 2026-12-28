@@ -2,7 +2,7 @@ import time
 
 import pytest
 
-from app.control_plane import ControlPlane
+from app.runtime.control_plane import ControlPlane
 
 
 # 1. 정상적인 실행

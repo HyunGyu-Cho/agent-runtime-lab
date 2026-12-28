@@ -3,12 +3,12 @@ from uuid import UUID
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.run_repository import (
+from app.storage.run_repository import (
     create_run,
     get_run,
 )
 
-from app.approval_repository import (
+from app.storage.approval_repository import (
     get_approval,
     approve_approval,
     reject_approval,

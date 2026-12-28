@@ -3,7 +3,7 @@ from uuid import UUID
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from app.database import get_connection
+from app.storage.database import get_connection
 
 
 # Job 소유권 상실 전용 예외

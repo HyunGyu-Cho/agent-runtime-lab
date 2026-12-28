@@ -1,12 +1,12 @@
 import os
 import json
 
-from app.llm import FakeLLM
-from app.gateway import execute_tool, ApprovalRequired
-from app.schemas import ToolCall, Finish
-from app.control_plane import ControlPlane
-from app.step_repository import save_step
-from app.approval_repository import create_approval, get_approval_by_step
+from app.runtime.llm import FakeLLM
+from app.runtime.gateway import execute_tool, ApprovalRequired
+from app.runtime.schemas import ToolCall, Finish
+from app.runtime.control_plane import ControlPlane
+from app.storage.step_repository import save_step
+from app.storage.approval_repository import create_approval, get_approval_by_step
 
 
 def run(

@@ -1,6 +1,6 @@
 import pytest
 
-from app.state_machine import validate_transition
+from app.storage.state_machine import validate_transition
 
 
 ALL_STATUSES = [

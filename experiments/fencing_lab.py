@@ -1,7 +1,7 @@
 from psycopg.rows import dict_row
 
-from app.database import get_connection
-from app.step_repository import (
+from app.storage.database import get_connection
+from app.storage.step_repository import (
     save_step,
     JobOwnershipLostError,
 )

@@ -3,8 +3,8 @@ import threading
 from uuid import uuid4
 from concurrent.futures import ThreadPoolExecutor
 
-from app.ticket_repository import create_ticket
-from app.database import get_connection
+from app.storage.ticket_repository import create_ticket
+from app.storage.database import get_connection
 
 
 REQUEST_COUNT = 10

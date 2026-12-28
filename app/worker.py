@@ -4,11 +4,11 @@ import threading
 
 from uuid import uuid4
 
-from app.agent import run
-from app.step_repository import JobOwnershipLostError
-from app.run_repository import get_run
+from app.runtime.agent import run
+from app.storage.step_repository import JobOwnershipLostError
+from app.storage.run_repository import get_run
 
-from app.job_repository import (
+from app.storage.job_repository import (
     claim_job,
     complete_job,
     fail_job,
