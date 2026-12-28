@@ -4,7 +4,7 @@
 
 이 문서는 방향과 순서를 정한다. 작업별 계획과 검증 결과는 `docs/tasks/`에, 구현 설명은 [README](../README.md)에 둔다.
 
-- 기준일: 2026-12-28, [T-002](tasks/T-002.md) 반영
+- 기준일: 2026-12-28, [T-003](tasks/T-003.md) 반영
 - 상태는 코드를 읽고 판단했다. 직접 실행해 확인한 결과는 각 작업 기록에 남긴다.
 
 ## 마인드맵
@@ -63,7 +63,8 @@
 | | 승인 후 이어서 실행 | ● | [`agent.py`](../app/runtime/agent.py)가 [`approval_repository.py`](../app/storage/approval_repository.py)에 저장된 행동을 실행. [`test_approval_flow.py`](../tests/test_approval_flow.py)로 검증 |
 | | 일시적 오류 재시도, backoff, circuit breaker | ○ | 실행 중 예외가 나면 바로 `FAILED`로 처리함 |
 | 관측성 | 단계별 실행 이력 | ● | [`run_steps`](../sql/002_create_run_steps.sql) |
-| | 구조화 로그, 메트릭, 알림 | ○ | Worker 로그는 `print`로 출력함 |
+| | 구조화 로그, 메트릭 | ◐ | [`events.py`](../app/events.py), [`metrics.py`](../app/metrics.py). Worker와 DB 연결만 측정하고 API 응답 시간은 없음 |
+| | 알림 | ○ | |
 
 ### D. 안전하고 지속 가능한가?
 
@@ -87,12 +88,12 @@
 | 2 | Agent Harness 및 Tool Gateway | 응답 스키마, 실행 예산, 도구별 권한, CLI 승인, 시간과 결과 크기 제한 검증 |
 | 3 | Durable Execution 및 Worker | 비동기 요청 접수, PostgreSQL 작업 큐, 다중 Worker, 소유권 검증, 장애 복구 및 실행 재개 |
 | 4 | Human Approval 및 Execution Reliability | 승인 요청과 결정 저장, 승인 후 실행 재개, 멱등성 키로 티켓 중복 생성 방지 ([T-002](tasks/T-002.md)) |
+| 5-1 | 측정 | Worker 이벤트를 JSON 로그로 기록하고 대기·처리 시간, 실패율, DB 연결 수 집계 ([T-003](tasks/T-003.md)) |
 
 ### 예정
 
 | Stage | 주제 | 할 일 | 끝났다고 볼 기준 |
 | --- | --- | --- | --- |
-| 5-1 | 측정 | 메트릭과 구조화 로그 추가 | 대기·처리 시간, 실패율, DB 연결 수를 숫자로 확인한다 |
 | 5-2 | 부하 | 요청과 Worker 수를 늘려 실험 | 가장 먼저 막히는 자원을 측정값으로 설명한다 |
 | 5-3 | 장애 재현 및 Evaluation | 연결·스레드 고갈과 일시적 오류를 재현하고 개선. 장애 시나리오를 반복 실행해 복구 성공 여부와 중복 실행 평가 | 같은 조건에서 개선 전후를 비교한다 |
 | 6 | 실제 LLM 및 LangGraph 비교 | 실제 모델에 Stage 5에서 모은 데이터를 연결하고, 같은 시나리오에서 직접 구현한 런타임과 LangGraph 비교 | 실제 장애 데이터를 분석하고 승인받은 조치만 실행한다. 두 런타임의 비교 결과가 있다 |

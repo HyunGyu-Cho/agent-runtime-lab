@@ -7,134 +7,33 @@ import time
 import urllib.error
 import urllib.request
 
-from pathlib import Path
 from unittest.mock import Mock
 
-import psycopg
 import pytest
 import uvicorn
 
-from psycopg.rows import dict_row
-
 from app.api import app
 from app.storage.approval_repository import approve_approval, reject_approval
-from app.storage.database import get_connection
 from app.runtime.gateway import ApprovalRequired, execute_tool
 from app.storage.job_repository import claim_job, recover_expired_jobs
 from app.runtime.llm import FakeLLM
 from app.runtime.registry import TOOL_REGISTRY
 from app.storage.run_repository import create_run, get_run
-from app.worker import process_job
 
+from conftest import (
+    ROOT,
+    expire_lease,
+    query,
+    request_ticket_approval,
+    work_once,
+)
 
-ROOT = Path(__file__).resolve().parents[1]
-
-TEST_DB = "agent_runtime_test"
 
 TICKET_ARGS = {
     "title": "Database connection timeout",
     "team": "infra",
     "priority": "HIGH",
 }
-
-
-# ===== 테스트 전용 DB =====
-
-@pytest.fixture(scope="module")
-def database():
-
-    # 개발용 DB 대신 별도 DB를 만들고 끝나면 삭제한다.
-    try:
-        admin = get_connection()
-    except psycopg.OperationalError as error:
-        pytest.skip(f"PostgreSQL unavailable: {error}")
-
-    admin.autocommit = True
-
-    drop = f"DROP DATABASE IF EXISTS {TEST_DB} WITH (FORCE)"
-
-    with pytest.MonkeyPatch.context() as patch:
-
-        try:
-            admin.execute(drop)
-            admin.execute(f"CREATE DATABASE {TEST_DB}")
-
-            patch.setenv("POSTGRES_DB", TEST_DB)
-
-            for path in sorted((ROOT / "sql").glob("*.sql")):
-                with get_connection() as conn:
-                    conn.execute(path.read_text(encoding="utf-8"))
-
-            yield
-
-        finally:
-            admin.execute(drop)
-            admin.close()
-
-
-@pytest.fixture
-def db(database, monkeypatch):
-
-    monkeypatch.setenv("APPROVAL_LAB", "1")
-
-    with get_connection() as conn:
-
-        assert conn.info.dbname == TEST_DB
-
-        conn.execute(
-            "TRUNCATE runs, jobs, run_steps, approvals, tickets"
-        )
-
-
-def query(sql, *params):
-
-    with get_connection() as conn:
-
-        with conn.cursor(row_factory=dict_row) as cursor:
-
-            cursor.execute(sql, params)
-
-            return cursor.fetchall()
-
-
-def work_once(worker_id="worker"):
-
-    recover_expired_jobs()
-
-    job = claim_job(worker_id)
-
-    if job is not None:
-        process_job(job)
-
-    return job
-
-
-def expire_lease():
-
-    with get_connection() as conn:
-
-        conn.execute(
-            """
-            UPDATE jobs
-            SET lease_expires_at = NOW() - INTERVAL '1 second'
-            WHERE status = 'RUNNING'
-            """
-        )
-
-
-def request_ticket_approval():
-
-    run_id = create_run("payment")["id"]
-
-    assert work_once("worker-a") is not None
-
-    assert get_run(run_id)["status"] == "WAITING_APPROVAL"
-
-    [approval] = query(
-        "SELECT * FROM approvals WHERE run_id = %s", run_id
-    )
-
-    return run_id, approval
 
 
 def assert_completed(run_id):

@@ -1,5 +1,6 @@
 from psycopg.rows import dict_row
 
+from app.events import emit
 from app.storage.database import get_connection
 from app.storage.state_machine import validate_transition
 
@@ -12,9 +13,14 @@ def claim_job(worker_id: str) -> dict | None:
         with conn.cursor(row_factory=dict_row) as cursor:
 
             # 실행 가능한 Job 조회 및 Lock 획득
+            # QUEUED로 바뀔 때마다 updated_at이 저장되므로 대기 시작 시각이 된다.
             cursor.execute(
                 """
-                SELECT j.*
+                SELECT j.*,
+                       EXTRACT(EPOCH FROM (
+                           clock_timestamp()
+                           - GREATEST(j.updated_at, j.available_at)
+                       ))::float8 AS wait_seconds
                 FROM jobs j
                 JOIN runs r ON j.run_id = r.id
                 WHERE j.status = 'QUEUED'
@@ -75,7 +81,17 @@ def claim_job(worker_id: str) -> dict | None:
             if updated_run is None:
                 raise RuntimeError("Run status conflict")
 
-            return claimed_job
+    # 커밋된 획득만 기록
+    emit(
+        "job_claimed",
+        job_id=claimed_job["id"],
+        run_id=claimed_job["run_id"],
+        worker_id=worker_id,
+        attempt=claimed_job["attempts"],
+        wait_seconds=round(max(job["wait_seconds"], 0.0), 6),
+    )
+
+    return claimed_job
 
 
 # 2. Job 종료 공통 처리
@@ -206,6 +222,9 @@ def renew_lease(job: dict) -> bool:
 
 # 저장된 STEP은 유지하고 만료된 작업을 회수한다.
 def recover_expired_jobs():
+
+    recovered = []
+
     with get_connection() as conn:
         with conn.cursor() as cur:
 
@@ -261,4 +280,17 @@ def recover_expired_jobs():
                     (status, error_message, run_id),
                 )
 
-            return len(expired_jobs)
+                recovered.append((job_id, run_id, status, failure_count))
+
+    # 커밋된 회수만 기록
+    for job_id, run_id, status, failure_count in recovered:
+
+        emit(
+            "job_expired",
+            job_id=job_id,
+            run_id=run_id,
+            status=status,
+            failure_count=failure_count,
+        )
+
+    return len(recovered)

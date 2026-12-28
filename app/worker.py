@@ -4,6 +4,7 @@ import threading
 
 from uuid import uuid4
 
+from app.events import emit
 from app.runtime.agent import run
 from app.storage.step_repository import JobOwnershipLostError
 from app.storage.run_repository import get_run
@@ -61,8 +62,43 @@ def heartbeat_loop(
     print("[HEARTBEAT STOPPED]")
 
 
-# 하나의 Job 처리
+# 하나의 Job 처리 및 측정
 def process_job(job: dict) -> None:
+
+    started = time.perf_counter()
+
+    # 결과를 저장하지 못하고 예외가 나면 이 값이 기록된다.
+    outcome = "not_saved"
+
+    error_type = None
+
+    try:
+
+        outcome, error_type = execute_job(job)
+
+    except Exception as error:
+
+        error_type = type(error).__name__
+
+        raise
+
+    finally:
+
+        # 오류 원문에는 접속 정보가 있을 수 있어 예외 종류만 기록
+        emit(
+            "job_finished",
+            job_id=job["id"],
+            run_id=job["run_id"],
+            worker_id=job["worker_id"],
+            attempt=job["attempts"],
+            outcome=outcome,
+            error_type=error_type,
+            processing_seconds=round(time.perf_counter() - started, 6),
+        )
+
+
+# Job 실행 후 결과와 예외 종류 반환
+def execute_job(job: dict) -> tuple[str, str | None]:
 
     print(f"\n[PID] {os.getpid()}")
     print(f"[MAIN TID] {threading.get_native_id()}")
@@ -87,6 +123,8 @@ def process_job(job: dict) -> None:
     result = None
 
     error_message = None
+
+    error_type = None
 
     try:
 
@@ -113,7 +151,7 @@ def process_job(job: dict) -> None:
 
             print("[WORKER] Execution stopped")
 
-            return
+            return "lease_lost", None
 
         # Agent Runtime 실행
         result = run(
@@ -131,7 +169,7 @@ def process_job(job: dict) -> None:
             )
 
             # complete_job을 호출하지 않고 종료
-            return
+            return "waiting_approval", None
 
     except JobOwnershipLostError as error:
 
@@ -139,13 +177,16 @@ def process_job(job: dict) -> None:
 
         lease_lost.set()
 
-        return
+        return "lease_lost", type(error).__name__
 
     except Exception as error:
 
-        error_message = str(error)
+        error_type = type(error).__name__
 
-        print(f"[JOB ERROR] {error}")
+        # 도구 시간 초과처럼 메시지가 없는 예외는 이름을 저장
+        error_message = str(error) or error_type
+
+        print(f"[JOB ERROR] {error_message}")
 
     finally:
 
@@ -160,7 +201,7 @@ def process_job(job: dict) -> None:
 
         print("[WORKER] Job ownership unavailable")
 
-        return
+        return "lease_lost", error_type
 
     # 작업 실패 처리
     if error_message is not None:
@@ -169,12 +210,14 @@ def process_job(job: dict) -> None:
 
         print("[JOB FAILED]")
 
+        return "failed", error_type
+
     # 작업 성공 처리
-    else:
+    complete_job(job, result)
 
-        complete_job(job, result)
+    print("[JOB COMPLETED]")
 
-        print("[JOB COMPLETED]")
+    return "completed", None
 
 
 # Worker 메인 루프
