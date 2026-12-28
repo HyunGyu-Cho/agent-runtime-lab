@@ -10,15 +10,15 @@
 
 **최종 목표:** 실제로 재현한 장애를 AI가 분석하고, 사람의 승인을 받아 안전하게 복구하는 백엔드를 만듭니다.
 
-**현재: Stage 3 완료 · 다음 Stage 4**
+**현재: Stage 4 완료 · 다음 Stage 5**
 
 - **되는 것:** 모의 장애 데이터를 분석해 보고서를 작성합니다. Worker가 종료돼도 다른 Worker가 저장된 단계부터 이어서 실행합니다.
-- **개발 중:** 사람의 승인을 받은 뒤 작업을 재개하고 티켓을 한 번만 생성하는 흐름입니다.
+- **승인 후 실행:** 사람이 승인하면 작업을 재개하고, 중간에 Worker가 종료돼도 티켓을 한 번만 생성합니다.
 - **아직 아닌 것:** 실제 LLM과 실제 장애 데이터는 연결하지 않았습니다. 규칙 기반 `FakeLLM`을 사용하므로 외부 LLM API 키 없이 실행할 수 있습니다.
 
 단계별 계획과 완료 기준은 [전체 로드맵](docs/ROADMAP.md)에 있습니다.
 
-[실행 흐름](#실행-흐름) · [로컬 실행](#로컬-실행) · [장애 복구 실험](#장애-복구-실험)
+[실행 흐름](#실행-흐름) · [로컬 실행](#로컬-실행) · [장애 복구 실험](#장애-복구-실험) · [승인 후 재개 실험](#승인-후-재개-실험)
 
 ## 실행 흐름
 
@@ -46,7 +46,7 @@ FastAPI는 접수 단계에서 `run_id`를 반환합니다. 이후 Worker가 독
 | 3 | `finish` | 로그와 대응 절차를 합친 보고서를 반환 |
 
 - [Control Plane](app/control_plane.py)은 최대 5단계, 2,000토큰, 30초의 실행 제한을 적용합니다. 현재 토큰은 단계당 100으로 모의 계산합니다.
-- [Gateway](app/gateway.py)는 사용자와 Agent의 권한, 요청 대상 서비스, 도구 실행 시간, 결과 크기를 검사합니다. 쓰기 도구에는 CLI 승인 절차가 있습니다. 기본 장애 분석은 조회 도구만 사용합니다.
+- [Gateway](app/gateway.py)는 사용자와 Agent의 권한, 요청 대상 서비스, 도구 실행 시간, 결과 크기를 검사합니다. 쓰기 도구는 CLI에서는 직접, Worker에서는 API로 승인을 받아야 실행됩니다. 기본 장애 분석은 조회 도구만 사용합니다.
 
 ### Stage 3 · 어디까지 실행했는지 어떻게 기억하는가
 
@@ -73,7 +73,7 @@ FastAPI는 접수 단계에서 `run_id`를 반환합니다. 이후 Worker가 독
 
 - **Claim** — `FOR UPDATE SKIP LOCKED`로 다른 Worker가 잠근 행을 건너뜁니다. 획득 시 `attempts`가 증가합니다.
 - **Lease와 Heartbeat** — 소유권은 30초간 유효하며 별도 스레드가 10초마다 갱신합니다.
-- **Recovery** — Worker가 다음 작업을 찾기 전에 만료된 Job을 검사합니다. 기본 설정에서 세 번째 시도까지 만료되면 `FAILED`로 종료합니다.
+- **Recovery** — Worker가 다음 작업을 찾기 전에 만료된 Job을 검사합니다. 기본 설정에서 Lease가 세 번 만료되면 `FAILED`로 종료합니다. 승인 대기 후 재개는 만료 횟수에 포함하지 않습니다.
 - **Fencing** — 단계 저장 시 Job과 Run의 연결, Worker ID, 시도 번호, 실행 상태, Lease를 검사하고 Job 행을 잠급니다. 이전 시도의 저장은 거부합니다.
 - **Resume** — 마지막으로 커밋된 Context, 단계, 토큰을 복원합니다. `finish`가 저장됐다면 기존 답변을 사용합니다. 시간 제한은 실행을 재개할 때 새로 시작합니다.
 
@@ -105,10 +105,10 @@ docker compose up -d --wait
 uv run python -m app.database
 ```
 
-빈 데이터베이스에서만 아래 세 파일을 순서대로 한 번 실행합니다. Compose는 PostgreSQL을 시작하고 테이블은 SQL로 생성합니다.
+빈 데이터베이스에서만 `sql/`의 파일을 번호 순서대로 한 번 실행합니다. Compose는 PostgreSQL을 시작하고 테이블은 SQL로 생성합니다.
 
 ```bash
-for file in sql/001_create_runs.sql sql/002_create_run_steps.sql sql/003_create_jobs.sql; do
+for file in sql/*.sql; do
   docker compose exec -T postgres psql -U agent -d agent_runtime -v ON_ERROR_STOP=1 < "$file" || break
 done
 ```
@@ -172,7 +172,7 @@ curl -sS "http://127.0.0.1:8000/runs/$run_id" | uv run python -m json.tool
 uv run python -m pytest -v
 ```
 
-기존 Agent, Control Plane, Gateway, 스키마 테스트 40개가 통과했습니다. 아래는 별도로 진행한 로컬 실험입니다.
+전체 테스트 86개가 통과했습니다. PostgreSQL이 켜져 있으면 임시 DB `agent_runtime_test`를 만들어 승인 흐름까지 검사하고 삭제합니다. 연결할 수 없으면 해당 테스트는 건너뜁니다. 아래는 별도로 진행한 로컬 실험입니다.
 
 | 실험 | 관찰 결과 |
 | --- | --- |
@@ -181,8 +181,23 @@ uv run python -m pytest -v
 | [이전 시도 번호로 저장](experiments/fencing_lab.py) | 소유권 검증이 잘못된 토큰을 거부했습니다. |
 | STEP 2 저장 직후 프로세스 종료 | 다른 Worker가 로그와 매뉴얼을 재조회하지 않고 STEP 3부터 실행했습니다. |
 
-## Stage 4에서 해결할 문제
+## 승인 후 재개 실험
 
-외부 티켓 API가 티켓을 생성한 직후, 결과를 DB에 저장하기 전에 Worker가 종료될 수 있습니다. 새 Worker는 마지막 체크포인트만 볼 수 있어 같은 티켓을 다시 생성할 위험이 있습니다.
+`APPROVAL_LAB=1`로 Worker를 실행하면 `payment` 분석 중 티켓 생성을 제안하고 승인을 기다립니다. API는 켜 둡니다.
 
-다음 단계에서는 승인 결정을 저장하고 **동일한 티켓 생성 요청에 재시도마다 같은 멱등성 키**를 전달할 계획입니다. 티켓을 만드는 쪽에서도 해당 키로 중복을 판별해야 합니다. 현재 Fencing은 이전 Worker의 DB 저장을 차단하며 외부 티켓의 중복 생성까지 막아주지는 않습니다.
+1. 터미널 2에서 `APPROVAL_LAB=1 uv run python -m app.worker`를 실행합니다.
+2. 터미널 3에서 `payment` 요청을 한 건 보냅니다. Run은 `WAITING_APPROVAL`이 되고 Worker 로그에 `[APPROVAL ID]`가 출력됩니다.
+3. 출력된 ID로 승인합니다. Worker가 STEP 3부터 이어서 티켓을 만들고 `COMPLETED`로 마칩니다.
+
+```bash
+approval_id=출력된_ID
+curl -sS "http://127.0.0.1:8000/approvals/$approval_id/approve" \
+  -H 'Content-Type: application/json' \
+  -d '{"decided_by":"tester"}'
+```
+
+거절하려면 `/reject`에 `decided_by`와 `rejection_reason`을 보냅니다. Run은 `CANCELLED`가 되고 티켓은 생기지 않습니다. 현재 API에는 인증이 없어 `decided_by`가 실제 승인자인지 확인하지 않습니다.
+
+**티켓을 만든 직후 Worker가 종료되면?** 단계가 저장되지 않아 다음 Worker가 티켓 생성을 다시 실행합니다. 이때 승인 기록에 저장된 같은 멱등성 키를 사용하므로 새 티켓 대신 기존 티켓을 돌려받습니다. Fencing은 이전 Worker의 DB 저장을 막고, 멱등성 키는 티켓 중복 생성을 막습니다.
+
+[연동 테스트](tests/test_approval_flow.py)는 이 상황을 Worker 프로세스를 강제 종료해 확인합니다. 티켓은 같은 PostgreSQL에 저장되며 외부 티켓 API는 연결하지 않았습니다.

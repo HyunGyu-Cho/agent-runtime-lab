@@ -6,7 +6,7 @@ from app.gateway import execute_tool, ApprovalRequired
 from app.schemas import ToolCall, Finish
 from app.control_plane import ControlPlane
 from app.step_repository import save_step
-from app.approval_repository import create_approval
+from app.approval_repository import create_approval, get_approval_by_step
 
 
 def run(
@@ -52,6 +52,9 @@ def run(
     llm = FakeLLM()
 
     control_plane = ControlPlane()
+
+    # 재개할 단계에 저장된 승인 기록
+    approval = None
 
     # Checkpoint 복원
     if job is not None:
@@ -108,6 +111,12 @@ def run(
             f"{context.get('propose_ticket', False)}"
         )
 
+        # 이전 Worker가 승인을 요청한 단계인지 확인
+        approval = get_approval_by_step(
+            run_id=job["run_id"],
+            step_number=control_plane.step + 1,
+        )
+
     while True:
 
         # 1. 실행 예산 검사
@@ -115,8 +124,22 @@ def run(
 
         step = control_plane.step
 
-        # 2. LLM에게 다음 행동 요청
-        raw_action = llm.decide(context)
+        # 2. 승인 기록이 있으면 저장된 행동을 그대로 사용
+        # 승인 전 제안에 쓴 토큰은 저장되지 않았으므로 아래에서 함께 기록한다.
+        if approval is not None:
+
+            print(f"[APPROVAL] {approval['status']} {approval['id']}")
+
+            raw_action = {
+                "type": "tool_call",
+                "name": approval["tool_name"],
+                "arguments": approval["arguments"],
+            }
+
+        # 승인 기록이 없으면 LLM에게 다음 행동 요청
+        else:
+
+            raw_action = llm.decide(context)
 
         # 3. 토큰 및 실행 시간 검사
         control_plane.record_tokens(100)
@@ -207,6 +230,7 @@ def run(
                 action,
                 execution_context,
                 control_plane.deadline,
+                approval=approval,
             )
 
         # 사용자 승인이 필요한 경우
@@ -230,6 +254,9 @@ def run(
             # 아직 실행이 완료되지 않았으므로
             # save_step을 호출하지 않고 종료
             return None
+
+        # 승인은 해당 단계에서 한 번만 사용
+        approval = None
 
         control_plane.check_deadline()
 

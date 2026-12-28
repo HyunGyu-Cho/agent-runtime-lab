@@ -4,8 +4,6 @@ from app.database import get_connection
 from app.state_machine import validate_transition
 
 
-MAX_ATTEMPTS = 3
-
 # 1. Worker가 실행할 Job 획득
 def claim_job(worker_id: str) -> dict | None:
 
@@ -22,7 +20,7 @@ def claim_job(worker_id: str) -> dict | None:
                 WHERE j.status = 'QUEUED'
                   AND r.status = 'QUEUED'
                   AND j.available_at <= NOW()
-                  AND j.attempts < j.max_attempts
+                  AND j.failure_count < j.max_attempts
                 ORDER BY j.available_at, j.created_at, j.id
                 LIMIT 1
                 FOR UPDATE OF j, r SKIP LOCKED
@@ -213,7 +211,8 @@ def recover_expired_jobs():
 
             cur.execute(
                 """
-                SELECT j.id, j.run_id, j.attempts
+                SELECT j.id, j.run_id,
+                       j.failure_count, j.max_attempts
                 FROM jobs j
                 JOIN runs r ON j.run_id = r.id
                 WHERE j.status = 'RUNNING'
@@ -225,9 +224,13 @@ def recover_expired_jobs():
 
             expired_jobs = cur.fetchall()
 
-            for job_id, run_id, attempts in expired_jobs:
+            for job_id, run_id, failure_count, max_attempts in expired_jobs:
 
-                if attempts >= MAX_ATTEMPTS:
+                # attempts는 소유권 검증용이며 승인 후 재개에도 증가한다.
+                # 재시도 한도는 실제 만료 횟수로 판단한다.
+                failure_count += 1
+
+                if failure_count >= max_attempts:
                     status = "FAILED"
                     error_message = "Maximum attempts exceeded"
                 else:
@@ -238,12 +241,13 @@ def recover_expired_jobs():
                     """
                     UPDATE jobs
                     SET status = %s,
+                        failure_count = %s,
                         worker_id = NULL,
                         lease_expires_at = NULL,
                         updated_at = NOW()
                     WHERE id = %s
                     """,
-                    (status, job_id),
+                    (status, failure_count, job_id),
                 )
 
                 cur.execute(

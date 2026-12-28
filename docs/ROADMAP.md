@@ -4,7 +4,7 @@
 
 이 문서는 방향과 순서를 정한다. 작업별 계획과 검증 결과는 `docs/tasks/`에, 구현 설명은 [README](../README.md)에 둔다.
 
-- 기준일: 2026-12-28, 커밋 `5bbee80`
+- 기준일: 2026-12-28, [T-002](tasks/T-002.md) 반영
 - 상태는 코드를 읽고 판단했다. 직접 실행해 확인한 결과는 각 작업 기록에 남긴다.
 
 ## 마인드맵
@@ -39,7 +39,7 @@
 | --- | --- | --- | --- |
 | 동시성·정합성 | 작업 중복 획득 방지 | ● | [`claim_job`](../app/job_repository.py)의 `FOR UPDATE SKIP LOCKED` |
 | | 이전 Worker의 단계 저장 차단 | ● | [`save_step`](../app/step_repository.py)의 소유권 검사 |
-| | 티켓 중복 생성 방지 | ◐ | 멱등성 함수는 [`ticket_repository.py`](../app/ticket_repository.py)에 있지만 Agent 흐름에 연결되지 않음 |
+| | 티켓 중복 생성 방지 | ● | 승인 기록의 멱등성 키를 [`ticket_repository.py`](../app/ticket_repository.py)에 전달 |
 | | 요청 중복 접수 방지 | ○ | `POST /runs`를 다시 보내면 새 Run이 생김 |
 | 데이터베이스 | 트랜잭션과 제약 조건 | ● | [`create_run`](../app/run_repository.py), [`sql/`](../sql) |
 | | 작업 큐 인덱스 | ● | [`003_create_jobs.sql`](../sql/003_create_jobs.sql) |
@@ -60,7 +60,7 @@
 | 영역 | 항목 | 상태 | 근거 또는 빈틈 |
 | --- | --- | --- | --- |
 | 장애 대응 | Worker 종료 후 이어서 실행 | ● | [`recover_expired_jobs`](../app/job_repository.py)와 [`agent.py`](../app/agent.py)의 체크포인트 복원 |
-| | 승인 후 이어서 실행 | ◐ | 승인 저장과 재등록은 [`approval_repository.py`](../app/approval_repository.py)에 있음. 재개한 Worker가 같은 승인을 다시 요청할 것으로 보이며 재현 전임 |
+| | 승인 후 이어서 실행 | ● | [`agent.py`](../app/agent.py)가 [`approval_repository.py`](../app/approval_repository.py)에 저장된 행동을 실행. [`test_approval_flow.py`](../tests/test_approval_flow.py)로 검증 |
 | | 일시적 오류 재시도, backoff, circuit breaker | ○ | 실행 중 예외가 나면 바로 `FAILED`로 처리함 |
 | 관측성 | 단계별 실행 이력 | ● | [`run_steps`](../sql/002_create_run_steps.sql) |
 | | 구조화 로그, 메트릭, 알림 | ○ | Worker 로그는 `print`로 출력함 |
@@ -87,11 +87,11 @@
 | 2 | Agent Harness 및 Tool Gateway | 응답 스키마, 실행 예산, 도구별 권한, CLI 승인, 시간과 결과 크기 제한 검증 |
 | 3 | Durable Execution 및 Worker | 비동기 요청 접수, PostgreSQL 작업 큐, 다중 Worker, 소유권 검증, 장애 복구 및 실행 재개 |
 
-### 진행 및 예정
+### Stage 4 이후
 
 | Stage | 주제 | 할 일 | 끝났다고 볼 기준 | 상태 |
 | --- | --- | --- | --- | --- |
-| 4 | Human Approval 및 Execution Reliability | 승인 요청과 결정을 저장하고, 승인 후 재개되는 티켓 생성에 멱등성 키 적용 | 중간에 Worker가 죽어도 티켓이 1건이다 | 일부 구현, 남은 작업은 T-002 승인 대기 |
+| 4 | Human Approval 및 Execution Reliability | 승인 요청과 결정을 저장하고, 승인 후 재개되는 티켓 생성에 멱등성 키 적용 | 중간에 Worker가 죽어도 티켓이 1건이다 | 완료 ([T-002](tasks/T-002.md)) |
 | 5-1 | 측정 | 메트릭과 구조화 로그 추가 | 대기·처리 시간, 실패율, DB 연결 수를 숫자로 확인한다 | 예정 |
 | 5-2 | 부하 | 요청과 Worker 수를 늘려 실험 | 가장 먼저 막히는 자원을 측정값으로 설명한다 | 예정 |
 | 5-3 | 장애 재현 및 Evaluation | 연결·스레드 고갈과 일시적 오류를 재현하고 개선. 장애 시나리오를 반복 실행해 복구 성공 여부와 중복 실행 평가 | 같은 조건에서 개선 전후를 비교한다 | 예정 |

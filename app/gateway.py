@@ -24,10 +24,26 @@ class ApprovalRequired(Exception):
         }
 
 
+# 저장된 승인이 실행하려는 행동과 일치하는지 검사
+def validate_approval(approval: dict, name: str, args: dict) -> None:
+
+    if approval["status"] != "APPROVED":
+
+        raise PermissionError("Tool approval not granted")
+
+    if (
+        approval["tool_name"] != name
+        or approval["arguments"] != args
+    ):
+
+        raise PermissionError("Tool approval mismatch")
+
+
 def execute_tool(
     action: dict,
     execution_context: dict,
     deadline: float,
+    approval: dict | None = None,
 ):
 
     name = action["name"]
@@ -82,14 +98,26 @@ def execute_tool(
 
                 raise TimeoutError("Deadline exceeded")
 
-            raise ApprovalRequired(name, args)
+            if approval is None:
+
+                raise ApprovalRequired(name, args)
+
+            validate_approval(approval, name, args)
+
+            # 재시도해도 같은 키를 전달해 중복 실행 방지
+            args = {
+                **args,
+                "idempotency_key": approval["idempotency_key"],
+            }
 
         # 기존 CLI 환경에서는 직접 승인
-        approved = request_approval(name, args)
+        else:
 
-        if not approved:
+            approved = request_approval(name, args)
 
-            raise PermissionError("User rejected execution")
+            if not approved:
+
+                raise PermissionError("User rejected execution")
 
     # 9. 전체 실행 제한시간 확인
     remaining_time = deadline - time.monotonic()
