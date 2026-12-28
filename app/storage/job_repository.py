@@ -1,14 +1,14 @@
 from psycopg.rows import dict_row
 
 from app.events import emit
-from app.storage.database import get_connection
+from app.storage.database import pooled_connection
 from app.storage.state_machine import validate_transition
 
 
 # 1. Worker가 실행할 Job 획득
 def claim_job(worker_id: str) -> dict | None:
 
-    with get_connection() as conn:
+    with pooled_connection() as conn:
 
         with conn.cursor(row_factory=dict_row) as cursor:
 
@@ -109,7 +109,7 @@ def finish_job(
     # 상태 전이 검증
     validate_transition("RUNNING", next_status)
 
-    with get_connection() as conn:
+    with pooled_connection() as conn:
 
         with conn.cursor(row_factory=dict_row) as cursor:
 
@@ -191,7 +191,7 @@ def fail_job(job: dict, error_message: str) -> None:
 # Job 소유권 만료 시간 연장
 def renew_lease(job: dict) -> bool:
 
-    with get_connection() as conn:
+    with pooled_connection() as conn:
 
         with conn.cursor(row_factory=dict_row) as cursor:
 
@@ -225,7 +225,7 @@ def recover_expired_jobs():
 
     recovered = []
 
-    with get_connection() as conn:
+    with pooled_connection() as conn:
         with conn.cursor() as cur:
 
             cur.execute(

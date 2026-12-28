@@ -5,7 +5,7 @@ from uuid import UUID
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from app.storage.database import get_connection
+from app.storage.database import pooled_connection
 from app.storage.state_machine import validate_transition
 
 
@@ -19,7 +19,7 @@ def create_run(service: str) -> dict:
         "history": [],
     }
 
-    with get_connection() as conn:
+    with pooled_connection() as conn:
 
         with conn.cursor(row_factory=dict_row) as cursor:
 
@@ -55,7 +55,7 @@ def create_run(service: str) -> dict:
 # 2. Run 조회
 def get_run(run_id: UUID) -> dict | None:
 
-    with get_connection() as conn:
+    with pooled_connection() as conn:
 
         with conn.cursor(row_factory=dict_row) as cursor:
 
@@ -83,7 +83,7 @@ def update_run_status(
     # 상태 전이 규칙 검증
     validate_transition(current_status, next_status)
 
-    with get_connection() as conn:
+    with pooled_connection() as conn:
 
         with conn.cursor(row_factory=dict_row) as cursor:
 

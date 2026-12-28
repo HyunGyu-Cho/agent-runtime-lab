@@ -5,6 +5,7 @@ uv run python -m experiments.load_lab workers
 uv run python -m experiments.load_lab api
 uv run python -m experiments.load_lab combined --workers 8 --limit 50
 uv run python -m experiments.load_lab compare --workers 8
+uv run python -m experiments.load_lab outage --workers 8
 uv run python -m experiments.load_lab drop
 """
 
@@ -192,7 +193,9 @@ def spawn(command: list[str], name: str, log_dir: Path, env: dict):
 
         return subprocess.Popen(
             [sys.executable, *command],
-            cwd=ROOT, env=env, stdout=out, stderr=err,
+            cwd=ROOT, stdout=out, stderr=err,
+            # 프로세스별 연결 수를 셀 수 있게 이름을 붙인다.
+            env={**env, "PGAPPNAME": name},
         )
 
 
@@ -219,8 +222,11 @@ def running_workers(count: int, log_dir: Path, variant: str = "base"):
 
     extra = {}
 
-    if variant == "reuse":
-        command = ["-m", "experiments.load_lab", "reuse-worker"]
+    if variant in ("direct", "no-check"):
+        command = ["-m", "experiments.load_lab", "patched-worker", variant]
+
+    elif variant == "pool-2":
+        extra["WORKER_DB_POOL_SIZE"] = "2"
 
     elif variant == "sync-off":
         extra["PGOPTIONS"] = "-c synchronous_commit=off"
@@ -292,30 +298,45 @@ def running_api(log_dir: Path):
         stop_all([process])
 
 
-# 앱 코드를 바꾸지 않고 연결만 재사용하는 비교용 Worker
-def reuse_worker() -> None:
+# 풀 대신 매번 새로 연결한다. (풀 적용 전 방식)
+class DirectPool:
+
+    def connection(self):
+
+        return get_connection()
+
+    def close(self) -> None:
+        pass
+
+
+# 앱 코드를 바꾸지 않고 연결 방식만 바꾼 비교용 Worker
+def patched_worker(variant: str) -> None:
 
     check_target()
 
-    local = threading.local()
+    from app import worker
+    from app.storage import database
 
-    connect = psycopg.connect
+    if variant == "direct":
 
-    @contextmanager
-    def reused(**kwargs):
+        database.create_pool = lambda size: DirectPool()
 
-        if getattr(local, "conn", None) is None:
-            local.conn = connect(**kwargs)
+    else:
 
-        # 원래의 with와 같이 끝나면 커밋, 예외면 롤백한다. 닫지만 않는다.
-        with local.conn.transaction():
-            yield local.conn
+        create_pool = database.create_pool
 
-    psycopg.connect = reused
+        # 빌려줄 때마다 하는 연결 검사만 끈다.
+        def without_check(size):
 
-    from app.worker import main
+            pool = create_pool(size)
 
-    main()
+            pool._check = None
+
+            return pool
+
+        database.create_pool = without_check
+
+    worker.main()
 
 
 # ===== 자원 측정 =====
@@ -415,6 +436,9 @@ class Monitor:
 
         self.connections = []
 
+        # worker, api처럼 종류별로 프로세스 하나가 쓴 최대 연결 수
+        self.per_process = Counter()
+
         self.queue = []
 
         self.time_wait = []
@@ -452,21 +476,34 @@ class Monitor:
                     SELECT datname = current_database() AND state = 'active',
                            COALESCE(wait_event_type || ':' || wait_event,
                                     'CPU'),
-                           COUNT(*)
+                           COUNT(*),
+                           application_name
                     FROM pg_stat_activity
                     WHERE backend_type = 'client backend'
                       AND pid NOT IN (pg_backend_pid(), %s)
-                    GROUP BY 1, 2
+                    GROUP BY 1, 2, 4
                     """,
                     (self.conn.info.backend_pid,),
                 ).fetchall()
 
                 self.connections.append(sum(row[2] for row in rows))
 
-                for active, wait, count in rows:
+                held = Counter()
+
+                for active, wait, count, name in rows:
+
+                    held[name] += count
 
                     if active:
                         self.waits[wait] += count
+
+                for name, count in held.items():
+
+                    kind = name.split("-")[0]
+
+                    self.per_process[kind] = max(
+                        self.per_process[kind], count
+                    )
 
                 self.queue.append(metrics.count_queued_jobs(conn))
 
@@ -541,6 +578,10 @@ class Monitor:
             },
             "cores": os.cpu_count(),
             "connections_peak": max(self.connections, default=0),
+            "connections_per_process": {
+                name: self.per_process[name] for name in self.per_process
+                if name in ("worker", "api")
+            },
             "rejected": rejected_connections(self.since),
             "probe_errors": self.connect_errors,
             "connect_ms": connect and {
@@ -729,6 +770,13 @@ class Client:
 
             status = response.status
 
+            # 처리하지 못한 예외(500)가 나면 uvicorn이 연결을 닫는다.
+            if status == 500:
+
+                conn.close()
+
+                self.local.conn = None
+
         except (OSError, http.client.HTTPException) as error:
 
             self.local.conn = None
@@ -800,6 +848,7 @@ def stage_api(args) -> None:
         record = {
             "stage": "B",
             "concurrency": level,
+            "pool_size": os.getenv("API_DB_POOL_SIZE", "default"),
             **monitor.result(),
             **client.summary(monitor.before["at"], monitor.after["at"]),
         }
@@ -897,6 +946,194 @@ def stage_combined(args) -> None:
             break
 
 
+# ===== DB 접속 중단 =====
+
+def set_outage(admin, blocked: bool) -> None:
+
+    admin.execute(
+        f"ALTER DATABASE {LOAD_DB} ALLOW_CONNECTIONS {not blocked}"
+    )
+
+    if blocked:
+
+        admin.execute(
+            """
+            SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+            WHERE datname = %s
+            """,
+            (LOAD_DB,),
+        )
+
+
+# 요청을 계속 보내면서 실험 DB의 접속만 막았다가 푼다.
+def stage_outage(args) -> None:
+
+    log_dir = new_log_dir("outage")
+
+    reset(0)
+
+    stop_event = threading.Event()
+
+    health = []
+
+    def watch_health():
+
+        while not stop_event.wait(0.5):
+
+            started = time.perf_counter()
+
+            conn = http.client.HTTPConnection(
+                "127.0.0.1", API_PORT, timeout=30
+            )
+
+            try:
+                conn.request("GET", "/health")
+                conn.getresponse().read()
+            finally:
+                conn.close()
+
+            health.append((started, time.perf_counter() - started))
+
+    client = Client()
+
+    def loop(offset):
+
+        number = offset
+
+        while not stop_event.is_set():
+
+            scheduled = begin + number / args.rate
+
+            if stop_event.wait(max(scheduled - time.perf_counter(), 0)):
+                return
+
+            client.post(scheduled)
+
+            number += 80
+
+    with (
+        admin_connection() as admin,
+        running_workers(args.workers, log_dir) as workers,
+        running_api(log_dir) as api,
+    ):
+
+        time.sleep(2)
+
+        begin = time.perf_counter()
+
+        threads = [
+            threading.Thread(target=loop, args=(n,)) for n in range(80)
+        ]
+
+        threads.append(threading.Thread(target=watch_health))
+
+        for thread in threads:
+            thread.start()
+
+        try:
+
+            time.sleep(4)
+
+            blocked = time.perf_counter()
+
+            set_outage(admin, True)
+
+            time.sleep(args.seconds)
+
+        finally:
+
+            set_outage(admin, False)
+
+        opened = time.perf_counter()
+
+        opened_at = datetime.now(timezone.utc)
+
+        # 새 요청이 안정된 뒤 멈추고, Lease(30초)가 만료된 Job까지 기다린다.
+        time.sleep(8)
+
+        stop_event.set()
+
+        for thread in threads:
+            thread.join()
+
+        with get_connection() as conn:
+
+            conn.autocommit = True
+
+            deadline = opened + 60
+
+            while time.perf_counter() < deadline:
+
+                [left] = conn.execute(
+                    """
+                    SELECT COUNT(*) FROM jobs
+                    WHERE status IN ('QUEUED', 'RUNNING')
+                    """
+                ).fetchone()
+
+                if left == 0:
+                    break
+
+                time.sleep(0.5)
+
+            statuses = dict(conn.execute(
+                "SELECT status, COUNT(*) FROM runs GROUP BY 1"
+            ).fetchall())
+
+            # 같은 단계를 두 번 저장한 Run
+            [duplicated] = conn.execute(
+                """
+                SELECT COUNT(*) FROM (
+                    SELECT 1 FROM run_steps
+                    GROUP BY run_id, step_number HAVING COUNT(*) > 1
+                ) AS d
+                """
+            ).fetchone()
+
+        exited = sum(p.poll() is not None for p in [*workers, api])
+
+    accepted = sorted(
+        done - opened for done, _, status in client.results
+        if status == 202 and done > opened
+    )
+
+    finished = sorted(
+        (datetime.fromisoformat(e["ts"]) - opened_at).total_seconds()
+        for e in read_worker_events(log_dir)
+        if e["event"] == "job_finished" and e["outcome"] == "completed"
+        and datetime.fromisoformat(e["ts"]) > opened_at
+    )
+
+    def health_max(start, end):
+
+        rows = [took for at, took in health if start <= at < end]
+
+        return round(max(rows), 2) if rows else None
+
+    save(log_dir, {
+        "stage": "outage",
+        "workers": args.workers,
+        "seconds": args.seconds,
+        "rate": args.rate,
+        "api_recovery": round(accepted[0], 2) if accepted else None,
+        "worker_recovery": round(finished[0], 2) if finished else None,
+        "responses": dict(Counter(
+            str(status) for _, _, status in client.results
+        )),
+        "responses_after_5s": dict(Counter(
+            str(status) for _, started, status in client.results
+            if started > opened + 5
+        )),
+        "runs": statuses,
+        "duplicated_steps": duplicated,
+        "exited_processes": exited,
+        "health_max": {
+            "before": health_max(begin, blocked),
+            "during": health_max(blocked, opened),
+        },
+    })
+
+
 def main() -> None:
 
     # 종료 요청을 받아도 finally에서 자식 프로세스를 정리한다.
@@ -910,9 +1147,9 @@ def main() -> None:
 
     commands.add_parser("drop").set_defaults(run=lambda args: drop())
 
-    commands.add_parser("reuse-worker").set_defaults(
-        run=lambda args: reuse_worker()
-    )
+    patched = commands.add_parser("patched-worker")
+    patched.add_argument("variant", choices=["direct", "no-check"])
+    patched.set_defaults(run=lambda args: patched_worker(args.variant))
 
     workers = commands.add_parser("workers", help="A. Worker 수 늘리기")
     workers.add_argument(
@@ -939,10 +1176,16 @@ def main() -> None:
     compare = commands.add_parser("compare", help="D. 한 조건만 바꾸기")
     compare.add_argument("--workers", type=int, required=True)
     compare.add_argument(
-        "--variants", nargs="+", default=["base", "reuse", "sync-off"],
-        choices=["base", "reuse", "sync-off"],
+        "--variants", nargs="+", default=["direct", "base"],
+        choices=["direct", "base", "sync-off", "no-check", "pool-2"],
     )
     compare.set_defaults(run=stage_compare)
+
+    outage = commands.add_parser("outage", help="DB 접속을 막았다가 풀기")
+    outage.add_argument("--workers", type=int, required=True)
+    outage.add_argument("--seconds", type=float, default=20)
+    outage.add_argument("--rate", type=float, default=10)
+    outage.set_defaults(run=stage_outage)
 
     for command in (workers, compare):
         command.add_argument("--seconds", type=float, default=5)

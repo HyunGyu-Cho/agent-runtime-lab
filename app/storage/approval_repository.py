@@ -3,7 +3,7 @@ from uuid import UUID
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from app.storage.database import get_connection
+from app.storage.database import pooled_connection
 from app.storage.state_machine import validate_transition
 from app.storage.step_repository import JobOwnershipLostError
 
@@ -34,7 +34,7 @@ def create_approval(
         "WAITING_APPROVAL",
     )
 
-    with get_connection() as conn:
+    with pooled_connection() as conn:
 
         with conn.cursor(row_factory=dict_row) as cursor:
 
@@ -127,7 +127,7 @@ def get_approval(
     approval_id: UUID,
 ) -> dict | None:
 
-    with get_connection() as conn:
+    with pooled_connection() as conn:
 
         with conn.cursor(row_factory=dict_row) as cursor:
 
@@ -149,7 +149,7 @@ def get_approval_by_step(
     step_number: int,
 ) -> dict | None:
 
-    with get_connection() as conn:
+    with pooled_connection() as conn:
 
         with conn.cursor(row_factory=dict_row) as cursor:
 
@@ -195,7 +195,7 @@ def decide_approval(
         next_status,
     )
 
-    with get_connection() as conn:
+    with pooled_connection() as conn:
 
         with conn.cursor(row_factory=dict_row) as cursor:
 

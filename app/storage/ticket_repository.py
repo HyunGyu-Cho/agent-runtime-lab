@@ -2,7 +2,7 @@ import json
 
 from psycopg.rows import dict_row
 
-from app.storage.database import get_connection
+from app.storage.database import pooled_connection
 
 
 def create_ticket(
@@ -12,7 +12,7 @@ def create_ticket(
     priority: str,
 ) -> dict:
 
-    with get_connection() as conn:
+    with pooled_connection() as conn:
 
         with conn.cursor(row_factory=dict_row) as cursor:
 

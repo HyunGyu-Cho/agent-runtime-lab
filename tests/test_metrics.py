@@ -10,7 +10,13 @@ import pytest
 from app import metrics
 from app.runtime.registry import TOOL_REGISTRY
 from app.storage.approval_repository import approve_approval, reject_approval
-from app.storage.database import get_connection
+from app.storage import database
+from app.storage.database import (
+    close_pool,
+    get_connection,
+    open_pool,
+    pooled_connection,
+)
 from app.storage.job_repository import claim_job, recover_expired_jobs
 from app.storage.run_repository import create_run, get_run
 from app.worker import process_job
@@ -304,17 +310,13 @@ def test_connection_counts(db, capsys, monkeypatch):
 
     monkeypatch.setenv("APPROVAL_LAB", "0")
 
-    calls = 0
+    # 풀의 첫 연결은 측정 전에 연다.
+    close_pool()
 
-    connect = psycopg.connect
+    open_pool(1)
 
-    def counting_connect(*args, **kwargs):
-
-        nonlocal calls
-
-        calls += 1
-
-        return connect(*args, **kwargs)
+    with pooled_connection():
+        pass
 
     with metrics.open_sampler() as sampler:
 
@@ -329,15 +331,14 @@ def test_connection_counts(db, capsys, monkeypatch):
             for conn in opened:
                 conn.close()
 
-        assert first["connections"] == 5
+        # 풀 1 + 직접 연결 5
+        assert first["connections"] == 6
 
         time.sleep(1)
 
         before = metrics.sample(sampler)
 
-        monkeypatch.setattr(
-            "app.storage.database.psycopg.connect", counting_connect
-        )
+        database._pool.pop_stats()
 
         create_run("payment")
 
@@ -348,9 +349,12 @@ def test_connection_counts(db, capsys, monkeypatch):
         after = metrics.sample(sampler)
 
     # 접수 1 + 만료 검사 1 + 획득부터 완료까지 7
-    assert calls == 9
+    assert database._pool.get_stats()["requests_num"] == 9
 
-    assert after["sessions"] - before["sessions"] == calls
+    # 9번 모두 이미 열린 연결을 재사용한다.
+    assert after["sessions"] == before["sessions"]
+
+    assert after["connections"] == 1
 
 
 # ===== C6. 오류 메시지 =====

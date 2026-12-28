@@ -7,7 +7,7 @@ import pytest
 
 from psycopg.rows import dict_row
 
-from app.storage.database import get_connection
+from app.storage.database import close_pool, get_connection
 from app.storage.job_repository import claim_job, recover_expired_jobs
 from app.storage.run_repository import create_run, get_run
 from app.worker import process_job
@@ -32,6 +32,9 @@ def database():
 
     admin.autocommit = True
 
+    # 다른 DB에 연결된 풀을 이어서 쓰지 않는다.
+    close_pool()
+
     drop = f"DROP DATABASE IF EXISTS {TEST_DB} WITH (FORCE)"
 
     with pytest.MonkeyPatch.context() as patch:
@@ -49,6 +52,7 @@ def database():
             yield
 
         finally:
+            close_pool()
             admin.execute(drop)
             admin.close()
 
@@ -57,6 +61,9 @@ def database():
 def db(database, monkeypatch):
 
     monkeypatch.setenv("APPROVAL_LAB", "1")
+
+    # API를 같은 프로세스에서 켜는 테스트가 풀을 새로 열 수 있게 한다.
+    close_pool()
 
     with get_connection() as conn:
 

@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from app.events import emit
 from app.runtime.agent import run
+from app.storage.database import close_pool, open_pool
 from app.storage.step_repository import JobOwnershipLostError
 from app.storage.run_repository import get_run
 
@@ -21,6 +22,10 @@ from app.storage.job_repository import (
 WORKER_DELAY = float(os.getenv("WORKER_DELAY", "0"))
 
 HEARTBEAT_INTERVAL = 10
+
+# Job을 하나씩 처리하므로 1개로 충분하다. Heartbeat와 겹치면 잠시 기다린다.
+# 늘리면 Worker 수를 곱한 값이 DB 연결 한도를 넘지 않는지 확인한다.
+POOL_SIZE = int(os.getenv("WORKER_DB_POOL_SIZE", "1"))
 
 
 # Heartbeat 전용 스레드
@@ -222,6 +227,16 @@ def execute_job(job: dict) -> tuple[str, str | None]:
 
 # Worker 메인 루프
 def main():
+
+    open_pool(POOL_SIZE)
+
+    try:
+        work_loop()
+    finally:
+        close_pool()
+
+
+def work_loop():
 
     worker_id = f"worker-{uuid4()}"
 

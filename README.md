@@ -10,12 +10,12 @@
 
 **최종 목표:** 실제로 재현한 장애를 AI가 분석하고, 사람의 승인을 받아 안전하게 복구하는 백엔드를 만듭니다.
 
-**현재: Stage 5-2 완료 · 다음 Stage 5-3**
+**현재: Stage 5-3 진행 중 (DB 커넥션 풀 완료)**
 
 - **되는 것:** 모의 장애 데이터를 분석해 보고서를 작성합니다. Worker가 종료돼도 다른 Worker가 저장된 단계부터 이어서 실행합니다.
 - **승인 후 실행:** 사람이 승인하면 작업을 재개하고, 중간에 Worker가 종료돼도 티켓을 한 번만 생성합니다.
 - **측정:** 대기 시간, 처리 시간, 실패율, DB 연결 수를 로그에서 집계합니다.
-- **부하 실험:** Worker 8개, 초당 약 27건에서 처리량이 멈춥니다. DB에 매번 새로 연결하는 데 CPU를 가장 많이 씁니다.
+- **부하 실험:** DB 커넥션 풀을 적용해 Worker 8개의 처리량이 초당 약 25건에서 72건으로 늘었습니다.
 - **아직 아닌 것:** 실제 LLM과 실제 장애 데이터는 연결하지 않았습니다. 규칙 기반 `FakeLLM`을 사용하므로 외부 LLM API 키 없이 실행할 수 있습니다.
 
 단계별 계획과 완료 기준은 [전체 로드맵](docs/ROADMAP.md)에 있습니다.
@@ -174,7 +174,7 @@ curl -sS "http://127.0.0.1:8000/runs/$run_id" | uv run python -m json.tool
 uv run python -m pytest -v
 ```
 
-전체 테스트 110개가 통과했습니다. PostgreSQL이 켜져 있으면 임시 DB `agent_runtime_test`를 만들어 승인 흐름과 측정까지 검사하고 삭제합니다. 연결할 수 없으면 해당 테스트는 건너뜁니다. 아래는 별도로 진행한 로컬 실험입니다.
+전체 테스트 120개가 통과했습니다. PostgreSQL이 켜져 있으면 임시 DB `agent_runtime_test`를 만들어 승인 흐름, 측정, 커넥션 풀까지 검사하고 삭제합니다. 연결할 수 없으면 해당 테스트는 건너뜁니다. 아래는 별도로 진행한 로컬 실험입니다.
 
 | 실험 | 관찰 결과 |
 | --- | --- |
@@ -252,8 +252,11 @@ uv run python -m experiments.load_lab api
 # 초당 28건의 50, 80, 120%로 요청
 uv run python -m experiments.load_lab combined --workers 8 --limit 28
 
-# 연결 재사용, WAL 동기화 끄기와 비교
+# 매번 새로 연결하는 이전 방식과 비교
 uv run python -m experiments.load_lab compare --workers 8
+
+# DB 접속을 20초 막았다가 풀기
+uv run python -m experiments.load_lab outage --workers 8
 
 uv run python -m experiments.load_lab drop
 ```
@@ -262,7 +265,16 @@ uv run python -m experiments.load_lab drop
 
 | Worker 8개 | 초당 완료 (3회 중앙값) |
 | --- | --- |
-| 요청 1건에 DB를 9번 새로 연결 (현재) | 26.5건 |
-| 연결을 재사용 (비교용) | 93.3건 |
+| 요청 1건에 DB를 9번 새로 연결 (이전) | 24.9건 |
+| 커넥션 풀 (현재) | 72.1건 |
 
-전체 측정값과 한계는 [T-004](docs/tasks/T-004.md)에 있습니다.
+전체 측정값과 한계는 [T-004](docs/tasks/T-004.md)(적용 전)와 [T-005](docs/tasks/T-005.md)(적용 후)에 있습니다.
+
+### 커넥션 풀 크기
+
+| 환경 변수 | 기본값 |
+| --- | --- |
+| `WORKER_DB_POOL_SIZE` | Worker마다 1개 |
+| `API_DB_POOL_SIZE` | API 프로세스마다 4개 |
+
+`Worker 수 × Worker 풀 + API 풀`이 PostgreSQL의 일반 계정 한도 97개를 넘지 않게 정하세요. API는 5초 안에 연결을 빌리지 못하면 503을 반환합니다. 이때 요청은 저장되지 않았으므로 다시 보내도 됩니다.

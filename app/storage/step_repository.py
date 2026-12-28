@@ -3,7 +3,7 @@ from uuid import UUID
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from app.storage.database import get_connection
+from app.storage.database import pooled_connection
 
 
 # Job 소유권 상실 전용 예외
@@ -23,7 +23,7 @@ def save_step(
 
     run_id = job["run_id"]
 
-    with get_connection() as conn:
+    with pooled_connection() as conn:
 
         with conn.cursor(row_factory=dict_row) as cursor:
 
@@ -117,7 +117,7 @@ def save_step(
 # 실행 이력 조회
 def get_steps(run_id: UUID) -> list[dict]:
 
-    with get_connection() as conn:
+    with pooled_connection() as conn:
 
         with conn.cursor(row_factory=dict_row) as cursor:
 

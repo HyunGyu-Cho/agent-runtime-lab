@@ -1,7 +1,14 @@
+import os
+
+from contextlib import asynccontextmanager
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
+from psycopg_pool import PoolTimeout
 from pydantic import BaseModel, ConfigDict, Field
+
+from app.storage.database import close_pool, open_pool
 
 from app.storage.run_repository import (
     create_run,
@@ -16,7 +23,34 @@ from app.storage.approval_repository import (
 )
 
 
-app = FastAPI()
+# 4개로도 8개, 16개와 접수량이 비슷했다. (docs/tasks/T-005.md)
+POOL_SIZE = int(os.getenv("API_DB_POOL_SIZE", "4"))
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+
+    open_pool(POOL_SIZE)
+
+    try:
+        yield
+    finally:
+        close_pool()
+
+
+app = FastAPI(lifespan=lifespan)
+
+
+# 연결을 빌리지 못하면 아무것도 저장되지 않았으므로 다시 요청해도 안전하다.
+# 실행 도중 끊긴 오류는 저장 여부를 알 수 없어 여기서 처리하지 않는다.
+@app.exception_handler(PoolTimeout)
+def pool_timeout_handler(request: Request, error: PoolTimeout):
+
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "Database busy"},
+        headers={"Retry-After": "1"},
+    )
 
 
 # Agent 실행 요청 DTO
