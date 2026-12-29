@@ -1,4 +1,5 @@
 import os
+import random
 import time
 import threading
 
@@ -22,6 +23,11 @@ from app.storage.job_repository import (
 WORKER_DELAY = float(os.getenv("WORKER_DELAY", "0"))
 
 HEARTBEAT_INTERVAL = 10
+
+# 빈 큐를 볼 때마다 쉬는 시간을 두 배로 늘린다.
+IDLE_WAIT_MIN = 0.05
+
+IDLE_WAIT_MAX = 1.0
 
 # Job을 하나씩 처리하므로 1개로 충분하다. Heartbeat와 겹치면 잠시 기다린다.
 # 늘리면 Worker 수를 곱한 값이 DB 연결 한도를 넘지 않는지 확인한다.
@@ -251,6 +257,8 @@ def work_loop():
         f"{os.getenv('APPROVAL_LAB', '0')}"
     )
 
+    idle_wait = IDLE_WAIT_MIN
+
     while True:
 
         try:
@@ -271,9 +279,14 @@ def work_loop():
             # 3. 작업이 없으면 대기
             if job is None:
 
-                time.sleep(1)
+                # Worker들이 한꺼번에 깨어나지 않도록 무작위로 줄인다.
+                time.sleep(idle_wait * random.uniform(0.5, 1))
+
+                idle_wait = min(idle_wait * 2, IDLE_WAIT_MAX)
 
                 continue
+
+            idle_wait = IDLE_WAIT_MIN
 
             # 4. Job 실행
             process_job(job)

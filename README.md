@@ -10,7 +10,7 @@
 
 **최종 목표:** 실제로 재현한 장애를 AI가 분석하고, 사람의 승인을 받아 안전하게 복구하는 백엔드를 만듭니다.
 
-**현재: Stage 5-3 진행 중 (DB 커넥션 풀 완료)**
+**현재: Stage 5-3 진행 중 (DB 커넥션 풀, 유휴 대기 개선 완료)**
 
 - **되는 것:** 모의 장애 데이터를 분석해 보고서를 작성합니다. Worker가 종료돼도 다른 Worker가 저장된 단계부터 이어서 실행합니다.
 - **승인 후 실행:** 사람이 승인하면 작업을 재개하고, 중간에 Worker가 종료돼도 티켓을 한 번만 생성합니다.
@@ -174,7 +174,7 @@ curl -sS "http://127.0.0.1:8000/runs/$run_id" | uv run python -m json.tool
 uv run python -m pytest -v
 ```
 
-전체 테스트 120개가 통과했습니다. PostgreSQL이 켜져 있으면 임시 DB `agent_runtime_test`를 만들어 승인 흐름, 측정, 커넥션 풀까지 검사하고 삭제합니다. 연결할 수 없으면 해당 테스트는 건너뜁니다. 아래는 별도로 진행한 로컬 실험입니다.
+전체 테스트 124개가 통과했습니다. PostgreSQL이 켜져 있으면 임시 DB `agent_runtime_test`를 만들어 승인 흐름, 측정, 커넥션 풀까지 검사하고 삭제합니다. 연결할 수 없으면 해당 테스트는 건너뜁니다. 아래는 별도로 진행한 로컬 실험입니다.
 
 | 실험 | 관찰 결과 |
 | --- | --- |
@@ -257,6 +257,9 @@ uv run python -m experiments.load_lab compare --workers 8
 
 # DB 접속을 20초 막았다가 풀기
 uv run python -m experiments.load_lab outage --workers 8
+
+# 일이 없을 때 DB 조회 수
+uv run python -m experiments.load_lab idle --workers 64
 
 uv run python -m experiments.load_lab drop
 ```

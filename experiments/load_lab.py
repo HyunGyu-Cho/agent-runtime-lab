@@ -6,6 +6,7 @@ uv run python -m experiments.load_lab api
 uv run python -m experiments.load_lab combined --workers 8 --limit 50
 uv run python -m experiments.load_lab compare --workers 8
 uv run python -m experiments.load_lab outage --workers 8
+uv run python -m experiments.load_lab idle --workers 64
 uv run python -m experiments.load_lab drop
 """
 
@@ -946,6 +947,63 @@ def stage_combined(args) -> None:
             break
 
 
+# ===== 일이 없을 때 =====
+
+# 빈 큐를 확인하는 비용을 잰다.
+def stage_idle(args) -> None:
+
+    log_dir = new_log_dir("idle")
+
+    reset(0)
+
+    # 실험 DB의 트랜잭션 수에 섞이지 않도록 다른 DB에서 조회한다.
+    with (
+        admin_connection() as admin,
+        running_workers(args.workers, log_dir) as workers,
+    ):
+
+        def snapshot():
+
+            [transactions] = admin.execute(
+                """
+                SELECT xact_commit + xact_rollback FROM pg_stat_database
+                WHERE datname = %s
+                """,
+                (LOAD_DB,),
+            ).fetchone()
+
+            return (
+                time.perf_counter(), transactions,
+                host_cpu_seconds(), postgres_cpu_seconds(admin),
+            )
+
+        # 모두 시작하고 쉬는 시간이 최대로 늘어날 때까지 기다린다.
+        time.sleep(8)
+
+        before = snapshot()
+
+        time.sleep(args.seconds)
+
+        after = snapshot()
+
+        exited = sum(p.poll() is not None for p in workers)
+
+    elapsed, transactions, host, postgres = (
+        b - a for a, b in zip(before, after)
+    )
+
+    save(log_dir, {
+        "stage": "idle",
+        "workers": args.workers,
+        "transactions_per_second": round(transactions / elapsed, 1),
+        "cpu": {
+            "host": round(host / elapsed, 2),
+            "postgres": round(postgres / elapsed, 2),
+        },
+        "exited_processes": exited,
+    })
+
+
 # ===== DB 접속 중단 =====
 
 def set_outage(admin, blocked: bool) -> None:
@@ -1186,6 +1244,11 @@ def main() -> None:
     outage.add_argument("--seconds", type=float, default=20)
     outage.add_argument("--rate", type=float, default=10)
     outage.set_defaults(run=stage_outage)
+
+    idle = commands.add_parser("idle", help="일이 없을 때 DB 조회 수")
+    idle.add_argument("--workers", type=int, required=True)
+    idle.add_argument("--seconds", type=float, default=10)
+    idle.set_defaults(run=stage_idle)
 
     for command in (workers, compare):
         command.add_argument("--seconds", type=float, default=5)
