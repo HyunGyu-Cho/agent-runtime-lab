@@ -32,6 +32,33 @@ def get_connection():
     return psycopg.connect(**connection_options())
 
 
+# ===== 오류 구분 =====
+
+# 잠시 뒤 다시 하면 성공할 수 있는 오류 코드
+TRANSIENT_SQLSTATES = {
+    "40001",  # 직렬화 실패
+    "40P01",  # 교착 상태
+    "53300",  # 연결 수 초과
+    "57P01",  # 관리자가 연결 종료
+    "57P02",  # DB 비정상 종료
+    "57P03",  # DB 시작 또는 종료 중
+}
+
+
+def is_transient(error: Exception) -> bool:
+
+    # 디스크 부족이나 비밀번호 오류도 OperationalError라 코드까지 확인한다.
+    if not isinstance(error, psycopg.OperationalError):
+        return False
+
+    # 코드가 없으면 서버 응답 없이 끊겼거나 풀에서 연결을 빌리지 못한 것이다.
+    return (
+        error.sqlstate is None
+        or error.sqlstate.startswith("08")
+        or error.sqlstate in TRANSIENT_SQLSTATES
+    )
+
+
 # ===== 커넥션 풀 =====
 
 # 프로세스마다 하나만 연다.

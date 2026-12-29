@@ -6,6 +6,7 @@ uv run python -m experiments.load_lab api
 uv run python -m experiments.load_lab combined --workers 8 --limit 50
 uv run python -m experiments.load_lab compare --workers 8
 uv run python -m experiments.load_lab outage --workers 8
+uv run python -m experiments.load_lab kill --workers 8
 uv run python -m experiments.load_lab idle --workers 64
 uv run python -m experiments.load_lab drop
 """
@@ -1004,6 +1005,143 @@ def stage_idle(args) -> None:
     })
 
 
+# 남은 Job이 끝날 때까지 기다린 뒤 Run 상태와 단계 이상을 센다.
+def final_state(deadline: float) -> dict:
+
+    with get_connection() as conn:
+
+        conn.autocommit = True
+
+        while time.perf_counter() < deadline:
+
+            [left] = conn.execute(
+                """
+                SELECT COUNT(*) FROM jobs
+                WHERE status IN ('QUEUED', 'RUNNING')
+                """
+            ).fetchone()
+
+            if left == 0:
+                break
+
+            time.sleep(0.5)
+
+        statuses = dict(conn.execute(
+            "SELECT status, COUNT(*) FROM runs GROUP BY 1"
+        ).fetchall())
+
+        [duplicated] = conn.execute(
+            """
+            SELECT COUNT(*) FROM (
+                SELECT 1 FROM run_steps
+                GROUP BY run_id, step_number HAVING COUNT(*) > 1
+            ) AS d
+            """
+        ).fetchone()
+
+        # 저장된 단계 수가 진행한 단계 수와 다른 Run
+        [missing] = conn.execute(
+            """
+            SELECT COUNT(*) FROM runs r
+            WHERE r.current_step <> (
+                SELECT COUNT(*) FROM run_steps s WHERE s.run_id = r.id
+            )
+            """
+        ).fetchone()
+
+    return {
+        "runs": statuses,
+        "duplicated_steps": duplicated,
+        "missing_steps": missing,
+    }
+
+
+# ===== 반복되는 연결 끊김 =====
+
+# 부하 중에 Worker의 DB 연결만 주기적으로 모두 끊는다.
+def stage_kill(args) -> None:
+
+    log_dir = new_log_dir("kill")
+
+    reset(0)
+
+    killed = active = 0
+
+    with (
+        admin_connection() as admin,
+        running_workers(args.workers, log_dir) as workers,
+        running_api(log_dir),
+    ):
+
+        time.sleep(2)
+
+        client = Client()
+
+        begin = time.perf_counter()
+
+        total = int(args.rate * args.seconds)
+
+        def loop(offset):
+
+            for number in range(offset, total, 20):
+
+                scheduled = begin + number / args.rate
+
+                time.sleep(max(scheduled - time.perf_counter(), 0))
+
+                client.post(scheduled)
+
+        threads = [
+            threading.Thread(target=loop, args=(n,)) for n in range(20)
+        ]
+
+        for thread in threads:
+            thread.start()
+
+        while time.perf_counter() < begin + args.seconds:
+
+            time.sleep(args.interval)
+
+            rows = admin.execute(
+                """
+                SELECT state <> 'idle', pg_terminate_backend(pid)
+                FROM pg_stat_activity
+                WHERE datname = %s AND application_name LIKE 'worker-%%'
+                """,
+                (LOAD_DB,),
+            ).fetchall()
+
+            killed += len(rows)
+
+            active += sum(bool(row[0]) for row in rows)
+
+        for thread in threads:
+            thread.join()
+
+        outcome = final_state(time.perf_counter() + 90)
+
+        exited = sum(p.poll() is not None for p in workers)
+
+    summary = metrics.summarize(read_worker_events(log_dir))
+
+    save(log_dir, {
+        "stage": "kill",
+        "workers": args.workers,
+        "rate": args.rate,
+        "interval": args.interval,
+        "killed": killed,
+        # 트랜잭션 도중에 끊긴 연결 수
+        "killed_in_transaction": active,
+        "responses": dict(Counter(
+            str(status) for _, _, status in client.results
+        )),
+        **outcome,
+        "outcomes": summary["outcomes"],
+        "lease_expirations": summary["lease_expirations"],
+        "exited_processes": exited,
+    })
+
+
 # ===== DB 접속 중단 =====
 
 def set_outage(admin, blocked: bool) -> None:
@@ -1114,39 +1252,7 @@ def stage_outage(args) -> None:
         for thread in threads:
             thread.join()
 
-        with get_connection() as conn:
-
-            conn.autocommit = True
-
-            deadline = opened + 60
-
-            while time.perf_counter() < deadline:
-
-                [left] = conn.execute(
-                    """
-                    SELECT COUNT(*) FROM jobs
-                    WHERE status IN ('QUEUED', 'RUNNING')
-                    """
-                ).fetchone()
-
-                if left == 0:
-                    break
-
-                time.sleep(0.5)
-
-            statuses = dict(conn.execute(
-                "SELECT status, COUNT(*) FROM runs GROUP BY 1"
-            ).fetchall())
-
-            # 같은 단계를 두 번 저장한 Run
-            [duplicated] = conn.execute(
-                """
-                SELECT COUNT(*) FROM (
-                    SELECT 1 FROM run_steps
-                    GROUP BY run_id, step_number HAVING COUNT(*) > 1
-                ) AS d
-                """
-            ).fetchone()
+        outcome = final_state(opened + 60)
 
         exited = sum(p.poll() is not None for p in [*workers, api])
 
@@ -1182,8 +1288,7 @@ def stage_outage(args) -> None:
             str(status) for _, started, status in client.results
             if started > opened + 5
         )),
-        "runs": statuses,
-        "duplicated_steps": duplicated,
+        **outcome,
         "exited_processes": exited,
         "health_max": {
             "before": health_max(begin, blocked),
@@ -1244,6 +1349,13 @@ def main() -> None:
     outage.add_argument("--seconds", type=float, default=20)
     outage.add_argument("--rate", type=float, default=10)
     outage.set_defaults(run=stage_outage)
+
+    kill = commands.add_parser("kill", help="Worker의 DB 연결을 반복해서 끊기")
+    kill.add_argument("--workers", type=int, required=True)
+    kill.add_argument("--rate", type=float, default=14)
+    kill.add_argument("--interval", type=float, default=0.5)
+    kill.add_argument("--seconds", type=float, default=15)
+    kill.set_defaults(run=stage_kill)
 
     idle = commands.add_parser("idle", help="일이 없을 때 DB 조회 수")
     idle.add_argument("--workers", type=int, required=True)

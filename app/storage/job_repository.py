@@ -1,3 +1,5 @@
+import random
+
 from psycopg.rows import dict_row
 
 from app.events import emit
@@ -187,6 +189,87 @@ def fail_job(job: dict, error_message: str) -> None:
         result=None,
         error_message=error_message,
     )
+
+
+
+# 5. 일시적 오류가 난 Job을 잠시 뒤 다시 실행하도록 예약
+# 한도에 닿으면 실패로 끝낸다. 저장한 상태를 반환한다.
+def retry_job(job: dict, error_message: str) -> str:
+
+    # Lease 만료와 합쳐서 센다.
+    failure_count = job["failure_count"] + 1
+
+    if failure_count >= job["max_attempts"]:
+
+        next_status = "FAILED"
+
+        delay = 0
+
+    else:
+
+        next_status = "QUEUED"
+
+        error_message = None
+
+        # 약 1초, 4초 뒤. 함께 실패한 Job이 한꺼번에 몰리지 않게 흩는다.
+        delay = 4 ** (failure_count - 1) * random.uniform(0.75, 1.25)
+
+    validate_transition("RUNNING", next_status)
+
+    with pooled_connection() as conn:
+
+        with conn.cursor(row_factory=dict_row) as cursor:
+
+            # 소유권 검증 및 상태 변경
+            cursor.execute(
+                """
+                UPDATE jobs
+                SET status = %s,
+                    failure_count = %s,
+                    available_at = NOW() + %s * INTERVAL '1 second',
+                    worker_id = NULL,
+                    lease_expires_at = NULL,
+                    updated_at = NOW()
+                WHERE id = %s
+                  AND status = 'RUNNING'
+                  AND worker_id = %s
+                  AND attempts = %s
+                  AND lease_expires_at > clock_timestamp()
+                RETURNING run_id
+                """,
+                (
+                    next_status,
+                    failure_count,
+                    delay,
+                    job["id"],
+                    job["worker_id"],
+                    job["attempts"],
+                ),
+            )
+
+            updated_job = cursor.fetchone()
+
+            if updated_job is None:
+                raise RuntimeError("Job ownership conflict")
+
+            cursor.execute(
+                """
+                UPDATE runs
+                SET status = %s,
+                    error_message = %s,
+                    updated_at = NOW()
+                WHERE id = %s
+                  AND status = 'RUNNING'
+                RETURNING id
+                """,
+                (next_status, error_message, updated_job["run_id"]),
+            )
+
+            if cursor.fetchone() is None:
+                raise RuntimeError("Run status conflict")
+
+    return next_status
+
 
 # Job 소유권 만료 시간 연장
 def renew_lease(job: dict) -> bool:

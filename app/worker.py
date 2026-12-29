@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from app.events import emit
 from app.runtime.agent import run
-from app.storage.database import close_pool, open_pool
+from app.storage.database import close_pool, is_transient, open_pool
 from app.storage.step_repository import JobOwnershipLostError
 from app.storage.run_repository import get_run
 
@@ -16,6 +16,7 @@ from app.storage.job_repository import (
     complete_job,
     fail_job,
     renew_lease,
+    retry_job,
     recover_expired_jobs,
 )
 
@@ -137,6 +138,8 @@ def execute_job(job: dict) -> tuple[str, str | None]:
 
     error_type = None
 
+    transient = False
+
     try:
 
         # Run 조회
@@ -197,6 +200,8 @@ def execute_job(job: dict) -> tuple[str, str | None]:
         # 도구 시간 초과처럼 메시지가 없는 예외는 이름을 저장
         error_message = str(error) or error_type
 
+        transient = is_transient(error)
+
         print(f"[JOB ERROR] {error_message}")
 
     finally:
@@ -213,6 +218,19 @@ def execute_job(job: dict) -> tuple[str, str | None]:
         print("[WORKER] Job ownership unavailable")
 
         return "lease_lost", error_type
+
+    # 일시적 오류는 저장된 단계부터 다시 실행하도록 예약
+    if transient:
+
+        if retry_job(job, error_message) == "QUEUED":
+
+            print("[JOB RETRY SCHEDULED]")
+
+            return "retry", error_type
+
+        print("[JOB FAILED]")
+
+        return "failed", error_type
 
     # 작업 실패 처리
     if error_message is not None:
