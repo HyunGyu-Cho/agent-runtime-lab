@@ -1,5 +1,6 @@
 import os
 
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
 import psycopg
@@ -7,6 +8,7 @@ import pytest
 
 from psycopg.rows import dict_row
 
+from app.runtime.tool_process import ToolTimeoutError
 from app.storage.database import close_pool, get_connection
 from app.storage.job_repository import claim_job, recover_expired_jobs
 from app.storage.run_repository import create_run, get_run
@@ -17,6 +19,29 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # 테스트를 나눠 동시에 실행할 때는 접미사로 DB를 분리한다.
 TEST_DB = "agent_runtime_test" + os.getenv("TEST_DB_SUFFIX", "")
+
+
+# 테스트에서 바꾼 도구는 다른 프로세스로 보낼 수 없어 스레드에서 실행한다.
+# 실제 프로세스는 test_tool_process.py에서 검사한다.
+@pytest.fixture(autouse=True)
+def local_tools(monkeypatch):
+
+    executor = ThreadPoolExecutor()
+
+    def call(function, args, timeout):
+
+        future = executor.submit(function, **args)
+
+        if not wait([future], timeout).done:
+            raise ToolTimeoutError("Tool timed out")
+
+        return future.result()
+
+    monkeypatch.setattr("app.runtime.gateway.tool_process.call", call)
+
+    yield
+
+    executor.shutdown(wait=False)
 
 
 # ===== 테스트 전용 DB =====

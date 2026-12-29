@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from app.events import emit
 from app.runtime.agent import run
+from app.runtime.tool_process import ToolTimeoutError
 from app.storage.database import close_pool, is_transient, open_pool
 from app.storage.step_repository import JobOwnershipLostError
 from app.storage.run_repository import get_run
@@ -200,7 +201,10 @@ def execute_job(job: dict) -> tuple[str, str | None]:
         # 도구 시간 초과처럼 메시지가 없는 예외는 이름을 저장
         error_message = str(error) or error_type
 
-        transient = is_transient(error)
+        transient = (
+            is_transient(error)
+            or isinstance(error, ToolTimeoutError)
+        )
 
         print(f"[JOB ERROR] {error_message}")
 
@@ -219,7 +223,7 @@ def execute_job(job: dict) -> tuple[str, str | None]:
 
         return "lease_lost", error_type
 
-    # 일시적 오류는 저장된 단계부터 다시 실행하도록 예약
+    # 일시적 DB 오류와 조회 도구 시간 초과는 저장된 단계부터 다시 실행하도록 예약
     if transient:
 
         if retry_job(job, error_message) == "QUEUED":

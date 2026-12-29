@@ -4,7 +4,7 @@
 
 이 문서는 방향과 순서를 정한다. 작업별 계획과 검증 결과는 `docs/tasks/`에, 구현 설명은 [README](../README.md)에 둔다.
 
-- 기준일: 2026-12-29, [T-006](tasks/T-006.md) 반영
+- 기준일: 2026-12-29, [T-007](tasks/T-007.md) 반영
 - 상태는 코드를 읽고 판단했다. 직접 실행해 확인한 결과는 각 작업 기록에 남긴다.
 
 ## 마인드맵
@@ -50,7 +50,7 @@
 | 영역 | 항목 | 상태 | 근거 또는 빈틈 |
 | --- | --- | --- | --- |
 | 처리 용량 | 부하 테스트, 한계 처리량 | ◐ | [`load_lab.py`](../experiments/load_lab.py)로 로컬 한계를 측정함. 실제 LLM과 장시간 부하는 없음 |
-| 서버 자원 | 도구 실행 스레드 제한 | ◐ | [`gateway.py`](../app/runtime/gateway.py)에서 4개로 제한. 시간이 초과돼도 실행 중인 스레드는 계속 점유될 수 있음 |
+| 서버 자원 | 도구 실행 격리 | ● | 조회 도구는 [`tool_process.py`](../app/runtime/tool_process.py)의 별도 프로세스에서 실행하고, 시간이 지나면 강제로 끝냄. [`test_tool_process.py`](../tests/test_tool_process.py)로 검증 |
 | | DB 연결 풀 | ● | [`database.py`](../app/storage/database.py). Worker 1개, API 4개. 끊김과 고갈은 [`test_pool.py`](../tests/test_pool.py)로 검증 ([T-005](tasks/T-005.md)) |
 | 네트워크 | DB 연결과 도구 실행 시간 제한 | ● | [`database.py`](../app/storage/database.py), [`gateway.py`](../app/runtime/gateway.py) |
 | | 로드밸런서, 다중 API 서버 | ○ | |
@@ -61,7 +61,7 @@
 | --- | --- | --- | --- |
 | 장애 대응 | Worker 종료 후 이어서 실행 | ● | [`recover_expired_jobs`](../app/storage/job_repository.py)와 [`agent.py`](../app/runtime/agent.py)의 체크포인트 복원 |
 | | 승인 후 이어서 실행 | ● | [`agent.py`](../app/runtime/agent.py)가 [`approval_repository.py`](../app/storage/approval_repository.py)에 저장된 행동을 실행. [`test_approval_flow.py`](../tests/test_approval_flow.py)로 검증 |
-| | 일시적 오류 재시도, backoff | ◐ | DB 오류만 [`retry_job`](../app/storage/job_repository.py)으로 재시도함. [`test_retry.py`](../tests/test_retry.py)로 검증. 도구 오류는 바로 `FAILED` |
+| | 일시적 오류 재시도, backoff | ◐ | DB 오류와 조회 도구 시간 초과를 [`retry_job`](../app/storage/job_repository.py)으로 재시도함. [`test_retry.py`](../tests/test_retry.py)로 검증. 도구가 직접 낸 오류는 바로 `FAILED` |
 | | circuit breaker | ○ | |
 | 관측성 | 단계별 실행 이력 | ● | [`run_steps`](../sql/002_create_run_steps.sql) |
 | | 구조화 로그, 메트릭 | ◐ | [`events.py`](../app/events.py), [`metrics.py`](../app/metrics.py). Worker, DB 연결, 대기 Job 수를 측정함. API 응답 시간은 부하 실험에서만 잼 |
@@ -94,12 +94,13 @@
 | 5-3 일부 | DB 커넥션 풀 | 같은 조건에서 처리량 약 2.9배. 연결 끊김과 풀 고갈 동작 검증 ([T-005](tasks/T-005.md)) |
 | 5-3 일부 | 빈 큐에서 쉬는 시간 | 0.05초에서 1초까지 점점 늘려 쉼. 초당 14건에서 대기 시간 0.43초 → 0.02초 ([T-009](tasks/T-009.md)) |
 | 5-3 일부 | 일시적 DB 오류 재시도 | 연결을 반복해서 끊어도 실패한 Job 5~12건 → 0건 ([T-006](tasks/T-006.md)) |
+| 5-3 일부 | 도구 고갈 | 멈춘 조회 도구를 강제로 끝내고 교체. 함께 실패한 정상 Job 300건 중 약 163건 → 0건 ([T-007](tasks/T-007.md)) |
 
 ### 예정
 
 | Stage | 주제 | 할 일 | 끝났다고 볼 기준 |
 | --- | --- | --- | --- |
-| 5-3 | 장애 재현 및 Evaluation | 스레드 고갈(T-007)을 재현하고 개선. 장애 시나리오를 반복 실행해 복구 성공 여부와 중복 실행 평가(T-008) | 같은 조건에서 개선 전후를 비교한다 |
+| 5-3 | 장애 재현 및 Evaluation | 장애 시나리오를 반복 실행해 복구 성공 여부와 중복 실행 평가(T-008) | 같은 조건에서 개선 전후를 비교한다 |
 | 6 | 실제 LLM 및 LangGraph 비교 | 실제 모델에 Stage 5에서 모은 데이터를 연결하고, 같은 시나리오에서 직접 구현한 런타임과 LangGraph 비교 | 실제 장애 데이터를 분석하고 승인받은 조치만 실행한다. 두 런타임의 비교 결과가 있다 |
 
 ## 지금 하지 않을 것

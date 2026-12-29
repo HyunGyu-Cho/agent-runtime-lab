@@ -7,6 +7,7 @@ uv run python -m experiments.load_lab combined --workers 8 --limit 50
 uv run python -m experiments.load_lab compare --workers 8
 uv run python -m experiments.load_lab outage --workers 8
 uv run python -m experiments.load_lab kill --workers 8
+uv run python -m experiments.load_lab hang --workers 4
 uv run python -m experiments.load_lab idle --workers 64
 uv run python -m experiments.load_lab drop
 """
@@ -224,7 +225,7 @@ def running_workers(count: int, log_dir: Path, variant: str = "base"):
 
     extra = {}
 
-    if variant in ("direct", "no-check"):
+    if variant in ("direct", "no-check", "hang"):
         command = ["-m", "experiments.load_lab", "patched-worker", variant]
 
     elif variant == "pool-2":
@@ -311,7 +312,16 @@ class DirectPool:
         pass
 
 
-# 앱 코드를 바꾸지 않고 연결 방식만 바꾼 비교용 Worker
+# order 요청에서만 멈추는 로그 조회
+def search_logs_hang(service: str) -> list[str]:
+
+    if service == "order":
+        time.sleep(600)
+
+    return ["ERROR: Database connection timeout"]
+
+
+# 앱 코드를 바꾸지 않고 연결 방식이나 도구만 바꾼 비교용 Worker
 def patched_worker(variant: str) -> None:
 
     check_target()
@@ -322,6 +332,14 @@ def patched_worker(variant: str) -> None:
     if variant == "direct":
 
         database.create_pool = lambda size: DirectPool()
+
+    elif variant == "hang":
+
+        from app.runtime.registry import TOOL_REGISTRY
+
+        TOOL_REGISTRY["search_logs"]["function"] = search_logs_hang
+
+        TOOL_REGISTRY["search_logs"]["timeout_seconds"] = 0.5
 
     else:
 
@@ -747,7 +765,9 @@ class Client:
         self.local = threading.local()
 
     # 요청 시각을 넘기면 밀려서 늦게 보낸 시간도 응답 시간에 포함한다.
-    def post(self, scheduled: float | None = None) -> None:
+    def post(
+        self, scheduled: float | None = None, service: str = "payment"
+    ) -> None:
 
         started = scheduled or time.perf_counter()
 
@@ -762,7 +782,7 @@ class Client:
                 )
 
             conn.request(
-                "POST", "/runs", '{"service": "payment"}',
+                "POST", "/runs", json.dumps({"service": service}),
                 {"Content-Type": "application/json"},
             )
 
@@ -1142,6 +1162,60 @@ def stage_kill(args) -> None:
     })
 
 
+# ===== 멈추는 도구 =====
+
+# 11건 중 1건의 도구를 멈추게 하고 나머지 정상 Job이 영향받는지 본다.
+def stage_hang(args) -> None:
+
+    log_dir = new_log_dir("hang")
+
+    reset(0)
+
+    with (
+        running_workers(args.workers, log_dir, "hang") as workers,
+        running_api(log_dir),
+    ):
+
+        time.sleep(2)
+
+        client = Client()
+
+        begin = time.perf_counter()
+
+        for number in range(int(args.rate * args.seconds)):
+
+            scheduled = begin + number / args.rate
+
+            time.sleep(max(scheduled - time.perf_counter(), 0))
+
+            client.post(scheduled, "order" if number % 11 == 0 else "payment")
+
+        outcome = final_state(time.perf_counter() + 60)
+
+        with get_connection() as conn:
+
+            by_service = conn.execute(
+                """
+                SELECT service, status, COUNT(*) FROM runs
+                GROUP BY 1, 2 ORDER BY 1, 2
+                """
+            ).fetchall()
+
+        exited = sum(p.poll() is not None for p in workers)
+
+    save(log_dir, {
+        "stage": "hang",
+        "workers": args.workers,
+        "rate": args.rate,
+        "by_service": {
+            f"{service} {status}": count
+            for service, status, count in by_service
+        },
+        **outcome,
+        "exited_processes": exited,
+    })
+
+
 # ===== DB 접속 중단 =====
 
 def set_outage(admin, blocked: bool) -> None:
@@ -1311,7 +1385,7 @@ def main() -> None:
     commands.add_parser("drop").set_defaults(run=lambda args: drop())
 
     patched = commands.add_parser("patched-worker")
-    patched.add_argument("variant", choices=["direct", "no-check"])
+    patched.add_argument("variant", choices=["direct", "no-check", "hang"])
     patched.set_defaults(run=lambda args: patched_worker(args.variant))
 
     workers = commands.add_parser("workers", help="A. Worker 수 늘리기")
@@ -1356,6 +1430,12 @@ def main() -> None:
     kill.add_argument("--interval", type=float, default=0.5)
     kill.add_argument("--seconds", type=float, default=15)
     kill.set_defaults(run=stage_kill)
+
+    hang = commands.add_parser("hang", help="일부 요청의 도구를 멈추기")
+    hang.add_argument("--workers", type=int, required=True)
+    hang.add_argument("--rate", type=float, default=11)
+    hang.add_argument("--seconds", type=float, default=30)
+    hang.set_defaults(run=stage_hang)
 
     idle = commands.add_parser("idle", help="일이 없을 때 DB 조회 수")
     idle.add_argument("--workers", type=int, required=True)

@@ -369,7 +369,7 @@ def fail_with(error):
 
 
 @pytest.mark.parametrize("function, message, error_type", [
-    (slow_tool, "TimeoutError", "TimeoutError"),
+    (fail_with(TimeoutError()), "TimeoutError", "TimeoutError"),
     (fail_with(RuntimeError("tool broke")), "tool broke", "RuntimeError"),
 ])
 def test_error_message_is_never_empty(
@@ -377,8 +377,6 @@ def test_error_message_is_never_empty(
 ):
 
     monkeypatch.setitem(TOOL_REGISTRY["search_logs"], "function", function)
-
-    monkeypatch.setitem(TOOL_REGISTRY["search_logs"], "timeout_seconds", 0.05)
 
     run_id = create_run("order")["id"]
 

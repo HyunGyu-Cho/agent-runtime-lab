@@ -10,7 +10,7 @@
 
 **최종 목표:** 실제로 재현한 장애를 AI가 분석하고, 사람의 승인을 받아 안전하게 복구하는 백엔드를 만듭니다.
 
-**현재: Stage 5-3 진행 중 (DB 커넥션 풀, 유휴 대기, DB 오류 재시도 완료)**
+**현재: Stage 5-3 진행 중 (DB 커넥션 풀, 유휴 대기, 재시도, 도구 격리 완료)**
 
 - **되는 것:** 모의 장애 데이터를 분석해 보고서를 작성합니다. Worker가 종료돼도 다른 Worker가 저장된 단계부터 이어서 실행합니다.
 - **승인 후 실행:** 사람이 승인하면 작업을 재개하고, 중간에 Worker가 종료돼도 티켓을 한 번만 생성합니다.
@@ -76,7 +76,8 @@ FastAPI는 접수 단계에서 `run_id`를 반환합니다. 이후 Worker가 독
 - **Claim** — `FOR UPDATE SKIP LOCKED`로 다른 Worker가 잠근 행을 건너뜁니다. 획득 시 `attempts`가 증가합니다.
 - **Lease와 Heartbeat** — 소유권은 30초간 유효하며 별도 스레드가 10초마다 갱신합니다.
 - **Recovery** — Worker가 다음 작업을 찾기 전에 만료된 Job을 검사합니다. 기본 설정에서 Lease가 세 번 만료되면 `FAILED`로 종료합니다. 승인 대기 후 재개는 만료 횟수에 포함하지 않습니다.
-- **Retry** — 연결 끊김 같은 일시적 DB 오류가 나면 약 1초, 4초 뒤 저장된 단계부터 다시 실행합니다. 횟수는 Lease 만료와 합쳐 세며 세 번째에 `FAILED`로 종료합니다. 도구 오류는 재시도하지 않습니다.
+- **Retry** — 연결 끊김 같은 일시적 DB 오류가 나거나 조회 도구가 시간 초과되면 약 1초, 4초 뒤 저장된 단계부터 다시 실행합니다. 횟수는 Lease 만료와 합쳐 세며 세 번째에 `FAILED`로 종료합니다. 도구가 직접 낸 오류는 재시도하지 않습니다.
+- **도구 격리** — 조회 도구는 별도 프로세스에서 실행합니다. 시간이 지나면 강제로 끝내고 새로 띄워, 멈춘 도구가 다른 Job을 막지 않게 합니다. Worker마다 메모리를 약 32MB 더 씁니다.
 - **Fencing** — 단계 저장 시 Job과 Run의 연결, Worker ID, 시도 번호, 실행 상태, Lease를 검사하고 Job 행을 잠급니다. 이전 시도의 저장은 거부합니다.
 - **Resume** — 마지막으로 커밋된 Context, 단계, 토큰을 복원합니다. `finish`가 저장됐다면 기존 답변을 사용합니다. 시간 제한은 실행을 재개할 때 새로 시작합니다.
 
@@ -175,7 +176,7 @@ curl -sS "http://127.0.0.1:8000/runs/$run_id" | uv run python -m json.tool
 uv run python -m pytest -v
 ```
 
-전체 테스트 148개가 통과했습니다. PostgreSQL이 켜져 있으면 임시 DB `agent_runtime_test`를 만들어 승인 흐름, 측정, 커넥션 풀, 재시도까지 검사하고 삭제합니다. 연결할 수 없으면 해당 테스트는 건너뜁니다. 아래는 별도로 진행한 로컬 실험입니다.
+전체 테스트 159개가 통과했습니다. PostgreSQL이 켜져 있으면 임시 DB `agent_runtime_test`를 만들어 승인 흐름, 측정, 커넥션 풀, 재시도, 도구 격리까지 검사하고 삭제합니다. 연결할 수 없으면 해당 테스트는 건너뜁니다. 아래는 별도로 진행한 로컬 실험입니다.
 
 | 실험 | 관찰 결과 |
 | --- | --- |
@@ -261,6 +262,9 @@ uv run python -m experiments.load_lab outage --workers 8
 
 # 부하 중에 Worker의 DB 연결을 0.5초마다 끊기
 uv run python -m experiments.load_lab kill --workers 8
+
+# 일부 요청의 도구를 멈추게 하기
+uv run python -m experiments.load_lab hang --workers 4
 
 # 일이 없을 때 DB 조회 수
 uv run python -m experiments.load_lab idle --workers 64

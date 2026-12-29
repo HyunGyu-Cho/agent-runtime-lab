@@ -16,6 +16,10 @@ def create_ticket(
 
         with conn.cursor(row_factory=dict_row) as cursor:
 
+            # Tool 제한 시간(10초) 뒤에 티켓이 생기지 않도록 먼저 취소한다.
+            # 연결 대기 5초 + 쿼리 2개 각 2초
+            cursor.execute("SET LOCAL statement_timeout = '2s'")
+
             # 1. 새로운 티켓 생성 시도
             cursor.execute(
                 """

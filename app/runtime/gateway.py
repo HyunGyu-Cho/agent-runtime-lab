@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from app.runtime.registry import get_tool
 from app.runtime.approval import request_approval
+from app.runtime.tool_process import ToolTimeoutError, tool_process
 
 
 executor = ThreadPoolExecutor(max_workers=4)
@@ -132,22 +133,39 @@ def execute_tool(
         remaining_time,
     )
 
-    # 11. 작업 스레드에 Tool 실행 요청
-    future = executor.submit(
-        tool["function"],
-        **args,
-    )
+    # 11. 별도 프로세스에서 Tool 실행
+    if tool["isolated"]:
 
-    # 12. Tool 실행 결과 대기
-    try:
+        try:
 
-        result = future.result(timeout=timeout)
+            result = tool_process.call(tool["function"], args, timeout)
 
-    except TimeoutError:
+        except ToolTimeoutError:
 
-        future.cancel()
+            # Tool이 아니라 전체 실행 시간이 부족했던 경우
+            if timeout < tool["timeout_seconds"]:
 
-        raise
+                raise TimeoutError("Deadline exceeded") from None
+
+            raise
+
+    # 12. 작업 스레드에서 Tool 실행
+    else:
+
+        future = executor.submit(
+            tool["function"],
+            **args,
+        )
+
+        try:
+
+            result = future.result(timeout=timeout)
+
+        except TimeoutError:
+
+            future.cancel()
+
+            raise
 
     # 13. 결과 데이터 크기 검사
     result_json = json.dumps(

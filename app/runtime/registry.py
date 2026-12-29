@@ -9,6 +9,9 @@ TOOL_REGISTRY = {
         "tool_type": "READ",
         "required_scope": "logs:read",
         "requires_approval": False,
+        # 별도 프로세스에서 실행하고, 시간이 지나면 강제로 끝낸다.
+        # 도중에 끝내도 되는 조회 도구에만 사용한다.
+        "isolated": True,
         "timeout_seconds": 5,
         "max_result_bytes": 100000
     },
@@ -20,6 +23,7 @@ TOOL_REGISTRY = {
         "tool_type": "READ",
         "required_scope": "runbook:read",
         "requires_approval": False,
+        "isolated": True,
         "timeout_seconds": 3,
         "max_result_bytes": 50000
     },
@@ -31,6 +35,9 @@ TOOL_REGISTRY = {
     "tool_type": "WRITE",
     "required_scope": "ticket:create",
     "requires_approval": True,
+    # 프로세스를 나누면 DB 연결이 Worker마다 하나 더 필요하다.
+    # 대신 쿼리 시간을 제한한다. (ticket_repository.py)
+    "isolated": False,
     "timeout_seconds": 10,
     "max_result_bytes": 10000
     }
