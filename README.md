@@ -10,14 +10,14 @@
 
 **최종 목표:** 실제로 재현한 장애를 AI가 분석하고, 사람의 승인을 받아 안전하게 복구하는 백엔드를 만듭니다.
 
-**현재: Stage 6 진행 중 (로컬 LLM 연결 완료)**
+**현재: Stage 6 진행 중 (로컬 LLM 연결, 실제 장애 로그 분석 완료)**
 
 - **되는 것:** 모의 장애 데이터를 분석해 보고서를 작성합니다. Worker가 종료돼도 다른 Worker가 저장된 단계부터 이어서 실행합니다.
 - **승인 후 실행:** 사람이 승인하면 작업을 재개하고, 중간에 Worker가 종료돼도 티켓을 한 번만 생성합니다.
 - **측정:** 대기 시간, 처리 시간, 실패율, DB 연결 수를 로그에서 집계합니다.
 - **부하 실험:** DB 커넥션 풀을 적용해 Worker 8개의 처리량이 초당 약 25건에서 72건으로 늘었습니다.
-- **실제 LLM:** 로컬 Ollama의 `qwen2.5:7b`로 모의 장애를 분석합니다. 설정하지 않으면 규칙 기반 `FakeLLM`을 사용합니다. ([LLM 선택](#llm-선택))
-- **아직 아닌 것:** 실제 장애 데이터는 연결하지 않았습니다. OpenAI는 설정만 있고 실제 호출로 확인하지 않았습니다.
+- **실제 LLM:** 로컬 Ollama의 `qwen2.5:7b`로 모의 장애와 실험에서 모은 실제 Worker 로그를 분석합니다. 설정하지 않으면 규칙 기반 `FakeLLM`을 사용합니다. ([LLM 선택](#llm-선택))
+- **아직 아닌 것:** 실험이 아닌 운영 환경의 장애 로그는 다루지 않았습니다. OpenAI는 설정만 있고 실제 호출로 확인하지 않았습니다.
 
 단계별 계획과 완료 기준은 [전체 로드맵](docs/ROADMAP.md)에 있습니다.
 
@@ -157,6 +157,16 @@ uv run python -m experiments.llm_lab approval
 uv run python -m experiments.llm_lab crash
 uv run python -m experiments.load_lab drop
 ```
+
+### 실제 Worker 로그 분석
+
+`service`를 `agent-runtime`으로 요청하면 모의 데이터 대신 실제 Worker 로그를 [요약](app/runtime/incident_log.py)해 LLM에 줍니다. Worker를 켤 때 로그 폴더를 지정합니다. 폴더에는 `worker*.jsonl`(stderr)과 `worker*.out`(stdout)이 있어야 합니다.
+
+```bash
+LLM_PROVIDER=ollama INCIDENT_LOG_DIR=<로그 폴더> uv run python -m app.worker
+```
+
+원인은 DB 연결 끊김, DB 접속 중단, 도구 멈춤, Worker 강제 종료, 정상 중에서 고릅니다. 일부러 낸 장애로 채점한 결과와 한계는 [T-012](docs/tasks/T-012.md)에 있습니다.
 
 ### 3. 요청 접수 및 결과 조회
 

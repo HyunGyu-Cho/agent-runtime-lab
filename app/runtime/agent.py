@@ -43,6 +43,7 @@ def run(
         "allowed_services": [
             "payment",
             "order",
+            "agent-runtime",
         ],
 
         "requested_service": service,
@@ -97,13 +98,13 @@ def run(
         if control_plane.step == 0:
 
             context["propose_ticket"] = (
-                service == "payment"
+                service in ("payment", "agent-runtime")
                 and os.getenv("APPROVAL_LAB") == "1"
             )
 
         # 티켓 생성 요청 권한 추가
         if (
-            service == "payment"
+            service in ("payment", "agent-runtime")
             and context.get("propose_ticket")
         ):
 

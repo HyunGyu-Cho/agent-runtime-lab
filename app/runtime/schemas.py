@@ -39,8 +39,25 @@ class GetRunbookArgs(StrictModel):
 
     topic: Literal[
         "database_timeout",
-        "external_api_timeout"
-    ]
+        "external_api_timeout",
+        "db_connection_cut",
+        "db_outage",
+        "tool_hang",
+        "worker_crash",
+        "no_incident",
+    ] = Field(description=(
+        "For the agent-runtime service choose one of: "
+        "db_connection_cut = existing DB connections were terminated "
+        "(AdminShutdown, terminating connection), "
+        "but new connections were accepted; "
+        "db_outage = the DB was not accepting new connections; "
+        "tool_hang = the log shows timeout errors of a tool "
+        "(ToolTimeoutError, TimeoutError); "
+        "worker_crash = a worker process died, so its attempts went silent "
+        "without any error; "
+        "no_incident = every attempt ended normally and there is no error. "
+        "For other services choose database_timeout or external_api_timeout."
+    ))
 
 class CreateTicketArgs(StrictModel):
 

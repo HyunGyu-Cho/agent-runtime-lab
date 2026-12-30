@@ -1,7 +1,14 @@
+import os
+
+from app.runtime import incident_log
 from app.storage import ticket_repository
 
 
 def search_logs(service: str) -> list[str]:
+
+    # 실제 Worker 로그. 위치는 LLM이 정하거나 볼 수 없다.
+    if service == "agent-runtime":
+        return incident_log.summarize(os.getenv("INCIDENT_LOG_DIR"))
     logs = {
         "payment": [
             "ERROR: Database connection timeout",
@@ -27,6 +34,24 @@ def get_runbook(topic: str) -> str:
             "Check external API availability "
             "and network latency."
         ),
+        "db_connection_cut": (
+            "Find who terminated the database sessions "
+            "(administrator command, failover, idle timeout) "
+            "and confirm interrupted jobs were retried."
+        ),
+        "db_outage": (
+            "Check whether the database accepts connections "
+            "and restore access. Confirm workers reconnected."
+        ),
+        "tool_hang": (
+            "Find the tool that timed out and check the system it calls. "
+            "Rerun jobs that reached the retry limit."
+        ),
+        "worker_crash": (
+            "Check why the worker process died (OOM killer, kill signal) "
+            "and confirm its jobs were recovered after the lease expired."
+        ),
+        "no_incident": "No action is needed.",
     }
 
         # runbooks.get(key값, default value)
