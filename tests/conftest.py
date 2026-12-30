@@ -243,9 +243,11 @@ def running_api(output=subprocess.DEVNULL):
         process.wait(timeout=10)
 
 
-def request(port, method, path, body=None, key=None, authorization=None):
+def request(
+    port, method, path, body=None, key=None, authorization=None, extra=None
+):
 
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json", **(extra or {})}
 
     if key is not None:
         authorization = f"Bearer {key}"

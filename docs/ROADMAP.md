@@ -4,7 +4,7 @@
 
 이 문서는 방향과 순서를 정한다. 작업별 계획과 검증 결과는 `docs/tasks/`에, 구현 설명은 [README](../README.md)에 둔다.
 
-- 기준일: 2026-12-30, [T-015](tasks/T-015.md) 반영
+- 기준일: 2026-12-30, [T-017](tasks/T-017.md) 반영
 - 상태는 코드를 읽고 판단했다. 직접 실행해 확인한 결과는 각 작업 기록에 남긴다.
 
 ## 마인드맵
@@ -40,7 +40,7 @@
 | 동시성·정합성 | 작업 중복 획득 방지 | ● | [`claim_job`](../app/storage/job_repository.py)의 `FOR UPDATE SKIP LOCKED` |
 | | 이전 Worker의 단계 저장 차단 | ● | [`save_step`](../app/storage/step_repository.py)의 소유권 검사 |
 | | 티켓 중복 생성 방지 | ● | 승인 기록의 멱등성 키를 [`ticket_repository.py`](../app/storage/ticket_repository.py)에 전달 |
-| | 요청 중복 접수 방지 | ○ | `POST /runs`를 다시 보내면 새 Run이 생김 |
+| | 요청 중복 접수 방지 | ● | `Idempotency-Key` 헤더와 [`010_add_run_idempotency_key.sql`](../sql/010_add_run_idempotency_key.sql). 헤더가 없으면 매번 새 Run. [`test_idempotency.py`](../tests/test_idempotency.py)로 검증 ([T-017](tasks/T-017.md)) |
 | 데이터베이스 | 트랜잭션과 제약 조건 | ● | [`create_run`](../app/storage/run_repository.py), [`sql/`](../sql) |
 | | 작업 큐 인덱스 | ● | [`003_create_jobs.sql`](../sql/003_create_jobs.sql) |
 | | 실행 계획 분석, 백업, 복제 | ○ | |
@@ -74,7 +74,7 @@
 | 영역 | 항목 | 상태 | 근거 또는 빈틈 |
 | --- | --- | --- | --- |
 | 보안 | 도구별 권한 검사 | ● | [`gateway.py`](../app/runtime/gateway.py) |
-| | API 인증 | ◐ | [`auth.py`](../app/auth.py). 고정 API 키와 두 가지 역할. 승인자 이름은 키에서 가져옴. [`test_auth.py`](../tests/test_auth.py)로 검증. HTTPS, 요청 횟수 제한, 키 만료는 없음 ([T-015](tasks/T-015.md)) |
+| | API 인증 | ◐ | [`auth.py`](../app/auth.py). 고정 API 키와 두 가지 역할. 승인자 이름은 키에서 가져오고, 자기 요청은 승인하지 못함([T-016](tasks/T-016.md)). [`test_auth.py`](../tests/test_auth.py)로 검증. HTTPS, 요청 횟수 제한, 키 만료는 없음 ([T-015](tasks/T-015.md)) |
 | 배포 | CI/CD, graceful shutdown, 롤백 | ○ | |
 | 비용 | 자원 사용량에 따른 비용 판단 | ○ | 측정값이 생긴 뒤 다룸 |
 
@@ -118,6 +118,8 @@
 | --- | --- | --- |
 | T-014 | 도구가 멈춰 실패한 작업을 AI가 제안하고 사람이 승인하면 다시 실행 | 완료. 실제로 멈춘 도구로 만든 실패를 5번 중 5번 모두 복구 ([기록](tasks/T-014.md)) |
 | T-015 | API 키로 요청자와 승인자를 구분하고 승인자 이름을 키에서 가져오기 | 완료 ([기록](tasks/T-015.md)) |
+| T-016 | 자기가 요청한 작업은 승인하지 못하게 하기 | 완료 ([기록](tasks/T-016.md)) |
+| T-017 | `Idempotency-Key`로 같은 요청의 중복 접수 막기 | 완료 ([기록](tasks/T-017.md)) |
 
 승인하면 실패한 작업이 실제로 다시 실행되므로, 미뤄 둔 API 인증을 Stage 7로 옮겼다. 누가 승인했는지 믿을 수 있어야 한다.
 

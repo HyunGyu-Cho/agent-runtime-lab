@@ -1,9 +1,10 @@
 import os
 
 from contextlib import asynccontextmanager
+from typing import Annotated
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from psycopg_pool import PoolTimeout
 from pydantic import BaseModel, ConfigDict, Field
@@ -15,6 +16,7 @@ from app.storage.database import close_pool, open_pool
 from app.storage.run_repository import (
     create_run,
     get_run,
+    IdempotencyKeyReusedError,
 )
 
 from app.storage.approval_repository import (
@@ -102,9 +104,25 @@ def health():
 def create_run_api(
     request: RunRequest,
     api_key: ApiKey = Depends(authorize),
+    idempotency_key: Annotated[
+        str | None, Header(min_length=1, max_length=255)
+    ] = None,
 ):
 
-    created_run = create_run(request.service, api_key.name)
+    try:
+
+        created_run = create_run(
+            service=request.service,
+            requested_by=api_key.name,
+            idempotency_key=idempotency_key,
+        )
+
+    except IdempotencyKeyReusedError as error:
+
+        raise HTTPException(
+            status_code=422,
+            detail=str(error),
+        ) from error
 
     return {
         "run_id": created_run["id"],

@@ -15,7 +15,7 @@
 - **되는 것:** 모의 장애 데이터를 분석해 보고서를 작성합니다. Worker가 종료돼도 다른 Worker가 저장된 단계부터 이어서 실행합니다.
 - **승인 후 실행:** 사람이 승인하면 작업을 재개하고, 중간에 Worker가 종료돼도 티켓을 한 번만 생성합니다.
 - **승인 후 복구:** 도구가 멈춰 실패한 작업을 AI가 찾아 제안하고, 사람이 승인하면 다시 실행합니다.
-- **API 인증:** 키가 있어야 API를 쓸 수 있고, 승인은 승인자 키로만 할 수 있습니다. ([키 발급](#2-api-키-발급))
+- **API 인증:** 키가 있어야 API를 쓸 수 있고, 승인은 요청한 사람이 아닌 승인자만 할 수 있습니다. ([키 발급](#2-api-키-발급))
 - **측정:** 대기 시간, 처리 시간, 실패율, DB 연결 수를 로그에서 집계합니다.
 - **부하 실험:** DB 커넥션 풀을 적용해 Worker 8개의 처리량이 초당 약 25건에서 72건으로 늘었습니다.
 - **실제 LLM:** 로컬 Ollama의 `qwen2.5:7b`로 모의 장애와 실험에서 모은 실제 Worker 로그를 분석합니다. 설정하지 않으면 규칙 기반 `FakeLLM`을 사용합니다. ([LLM 선택](#llm-선택))
@@ -120,11 +120,11 @@ for file in sql/*.sql; do
 done
 ```
 
-이미 쓰던 데이터베이스에는 아직 실행하지 않은 파일만 실행합니다. [`008_create_recoveries.sql`](sql/008_create_recoveries.sql)이 없으면 실패한 작업의 재실행만 동작하지 않습니다.
+이미 쓰던 데이터베이스에는 아직 실행하지 않은 파일만 실행합니다. [`008_create_recoveries.sql`](sql/008_create_recoveries.sql)이 없으면 실패한 작업의 재실행만 동작하지 않습니다. [`009`](sql/009_add_requested_by.sql)와 [`010`](sql/010_add_run_idempotency_key.sql)이 없으면 요청 접수와 승인이 실패합니다.
 
 ### 2. API 키 발급
 
-`/health`를 뺀 모든 API에 키가 필요합니다. 요청하는 키와 승인하는 키를 따로 만듭니다. 이미 있는 이름으로는 발급하지 않습니다.
+`/health`를 뺀 모든 API에 키가 필요합니다. 이름은 사람을 뜻하고, 한 사람은 역할마다 키를 하나씩 가질 수 있습니다. **자기가 요청한 작업은 승인할 수 없으므로** 요청자와 승인자를 다른 이름으로 만듭니다.
 
 | 역할 | 할 수 있는 일 |
 | --- | --- |
@@ -135,10 +135,12 @@ done
 # 키를 화면이나 명령 인자에 남기지 않고 curl이 읽을 파일에 저장
 (
   umask 077
-  for role in requester approver; do
-    key=$(uv run python -m app.auth create "my-$role" "$role") &&
-      printf 'Authorization: Bearer %s\n' "$key" > ".env.header.$role"
-  done
+  issue() {
+    key=$(uv run python -m app.auth create "$1" "$2") &&
+      printf 'Authorization: Bearer %s\n' "$key" > ".env.header.$2"
+  }
+  issue lee requester
+  issue kim approver
 )
 ```
 
@@ -230,6 +232,18 @@ curl -sS -H @.env.header.requester "http://127.0.0.1:8000/runs/$run_id" | uv run
 
 [API](app/api.py)의 `POST /runs`는 `202 Accepted`를 반환합니다. 조회 결과가 `QUEUED` 또는 `RUNNING`이면 마지막 `GET` 명령만 다시 실행합니다. `POST`를 반복하면 별도 Run이 생성됩니다.
 
+응답을 받지 못해 다시 보낼 때 작업이 두 번 생기지 않게 하려면 `Idempotency-Key` 헤더를 붙입니다. 같은 요청자가 같은 키로 다시 보내면 기존 Run을 돌려줍니다. 새 작업에는 새 키를 씁니다. 같은 키로 `service`를 바꿔 보내면 422로 거부합니다.
+
+```bash
+request_key=$(uuidgen)
+# 이 명령은 여러 번 실행해도 Run이 하나만 생깁니다.
+curl -sS http://127.0.0.1:8000/runs \
+  -H @.env.header.requester \
+  -H "Idempotency-Key: $request_key" \
+  -H 'Content-Type: application/json' \
+  -d '{"service":"payment"}'
+```
+
 ## 장애 복구 실험
 
 다른 Worker를 종료하고 대기 작업이 없는 로컬 DB에서 진행합니다. API는 켜 둡니다.
@@ -255,7 +269,7 @@ curl -sS -H @.env.header.requester "http://127.0.0.1:8000/runs/$run_id" | uv run
 uv run python -m pytest -v
 ```
 
-전체 테스트 321개가 통과했습니다. PostgreSQL이 켜져 있으면 임시 DB `agent_runtime_test`를 만들어 승인 흐름, 측정, 커넥션 풀, 재시도, 도구 격리, API 인증까지 검사하고 삭제합니다. 연결할 수 없으면 해당 테스트는 건너뜁니다. 아래는 별도로 진행한 로컬 실험입니다.
+전체 테스트 329개가 통과했습니다. PostgreSQL이 켜져 있으면 임시 DB `agent_runtime_test`를 만들어 승인 흐름, 측정, 커넥션 풀, 재시도, 도구 격리, API 인증, 중복 접수 방지까지 검사하고 삭제합니다. 연결할 수 없으면 해당 테스트는 건너뜁니다. 아래는 별도로 진행한 로컬 실험입니다.
 
 | 실험 | 관찰 결과 |
 | --- | --- |
@@ -280,7 +294,7 @@ curl -sS "http://127.0.0.1:8000/approvals/$approval_id/approve" \
   -d '{}'
 ```
 
-거절하려면 `/reject`에 `rejection_reason`을 보냅니다. Run은 `CANCELLED`가 되고 티켓은 생기지 않습니다. 승인자 이름(`decided_by`)은 키의 이름으로 저장하며, 본문에 적어 보내면 422로 거부합니다.
+거절하려면 `/reject`에 `rejection_reason`을 보냅니다. Run은 `CANCELLED`가 되고 티켓은 생기지 않습니다. 승인자 이름(`decided_by`)은 키의 이름으로 저장하며, 본문에 적어 보내면 422로 거부합니다. 자기가 요청한 작업을 승인하면 403이고, 거절은 할 수 있습니다.
 
 **티켓을 만든 직후 Worker가 종료되면?** 단계가 저장되지 않아 다음 Worker가 티켓 생성을 다시 실행합니다. 이때 승인 기록에 저장된 같은 멱등성 키를 사용하므로 새 티켓 대신 기존 티켓을 돌려받습니다. Fencing은 이전 Worker의 DB 저장을 막고, 멱등성 키는 티켓 중복 생성을 막습니다.
 
