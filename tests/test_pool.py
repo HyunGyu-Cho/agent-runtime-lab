@@ -1,14 +1,7 @@
-import http.client
-import json
-import os
-import socket
-import subprocess
-import sys
 import threading
 import time
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 
 import psycopg
 import pytest
@@ -27,7 +20,14 @@ from app.storage.job_repository import claim_job
 from app.storage.run_repository import create_run, get_run
 from app.storage.step_repository import save_step
 
-from conftest import ROOT, expire_lease, query, work_once
+from conftest import (
+    expire_lease,
+    query,
+    request,
+    running_api,
+    wait_until,
+    work_once,
+)
 
 
 @pytest.fixture
@@ -54,17 +54,6 @@ def other_backends():
         WHERE datname = current_database() AND pid <> pg_backend_pid()
         """
     )[0]["n"]
-
-
-def wait_until(condition, seconds=5):
-
-    deadline = time.monotonic() + seconds
-
-    while not condition():
-
-        assert time.monotonic() < deadline, "시간 안에 조건을 만족하지 못함"
-
-        time.sleep(0.02)
 
 
 # ===== 연결 끊김 =====
@@ -224,68 +213,13 @@ def test_failed_save_is_rolled_back_and_connection_is_clean(pool):
 
 # ===== API =====
 
-@contextmanager
-def running_api():
+def test_api_returns_503_only_for_requests_that_were_not_saved(
+    db, api_keys
+):
 
-    with socket.socket() as probe:
-
-        probe.bind(("127.0.0.1", 0))
-
-        port = probe.getsockname()[1]
-
-    process = subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "app.api:app",
-         "--host", "127.0.0.1", "--port", str(port)],
-        cwd=ROOT, env={**os.environ, "API_DB_POOL_SIZE": "1"},
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    post = (
+        "POST", "/runs", {"service": "payment"}, api_keys["requester"]
     )
-
-    def ready():
-
-        assert process.poll() is None, "API가 시작하지 못함"
-
-        try:
-            return request(port, "GET", "/health")[0] == 200
-        except OSError:
-            return False
-
-    try:
-
-        wait_until(ready, 15)
-
-        yield port
-
-    finally:
-
-        process.terminate()
-
-        process.wait(timeout=10)
-
-
-def request(port, method, path, body=None):
-
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
-
-    try:
-
-        conn.request(
-            method, path, body and json.dumps(body),
-            {"Content-Type": "application/json"},
-        )
-
-        response = conn.getresponse()
-
-        response.read()
-
-        return response.status, response.headers
-
-    finally:
-        conn.close()
-
-
-def test_api_returns_503_only_for_requests_that_were_not_saved(db):
-
-    post = ("POST", "/runs", {"service": "payment"})
 
     with running_api() as port, ThreadPoolExecutor(1) as executor:
 
@@ -304,7 +238,7 @@ def test_api_returns_503_only_for_requests_that_were_not_saved(db):
 
             started = time.monotonic()
 
-            status, headers = request(port, *post)
+            status, headers, _ = request(port, *post)
 
             waited = time.monotonic() - started
 
@@ -319,13 +253,14 @@ def test_api_returns_503_only_for_requests_that_were_not_saved(db):
     assert count_runs() == 2
 
 
-def test_concurrent_requests_share_the_pool(db):
+def test_concurrent_requests_share_the_pool(db, api_keys):
 
     with running_api() as port, ThreadPoolExecutor(20) as executor:
 
         results = [
             executor.submit(
-                request, port, "POST", "/runs", {"service": "payment"}
+                request, port, "POST", "/runs", {"service": "payment"},
+                api_keys["requester"],
             )
             for _ in range(60)
         ]

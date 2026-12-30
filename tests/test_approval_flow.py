@@ -352,7 +352,7 @@ def test_third_expiration_fails_run(db):
 # ===== C6. API 중복 승인 =====
 
 @pytest.fixture
-def api_url(db):
+def api_url(db, api_keys):
 
     server = uvicorn.Server(
         uvicorn.Config(app, host="127.0.0.1", port=0, log_level="error")
@@ -379,12 +379,15 @@ def api_url(db):
     thread.join(timeout=10)
 
 
-def post(url, body):
+def post(url, body, key):
 
     request = urllib.request.Request(
         url,
         data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {key}",
+        },
     )
 
     try:
@@ -394,20 +397,22 @@ def post(url, body):
         return error.code
 
 
-def test_duplicate_api_approval_creates_one_ticket(api_url):
+def test_duplicate_api_approval_creates_one_ticket(api_url, api_keys):
 
     run_id, approval = request_ticket_approval()
 
     url = f"{api_url}/approvals/{approval['id']}/approve"
 
-    assert post(url, {"decided_by": "tester"}) == 200
+    key = api_keys["approver"]
 
-    assert post(url, {"decided_by": "tester"}) == 409
+    assert post(url, {}, key) == 200
+
+    assert post(url, {}, key) == 409
 
     work_once("worker-b")
 
     # 완료 후 다시 승인해도 새 작업이 생기지 않는다.
-    assert post(url, {"decided_by": "tester"}) == 409
+    assert post(url, {}, key) == 409
 
     assert work_once("worker-c") is None
 

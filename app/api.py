@@ -3,10 +3,12 @@ import os
 from contextlib import asynccontextmanager
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from psycopg_pool import PoolTimeout
 from pydantic import BaseModel, ConfigDict, Field
+
+from app.auth import ApiKey, allow, authorize, load_keys, public
 
 from app.storage.database import close_pool, open_pool
 
@@ -30,6 +32,9 @@ POOL_SIZE = int(os.getenv("API_DB_POOL_SIZE", "4"))
 @asynccontextmanager
 async def lifespan(app: FastAPI):
 
+    # 키 파일이 없거나 잘못됐으면 여기서 시작을 멈춘다.
+    app.state.api_keys = load_keys()
+
     open_pool(POOL_SIZE)
 
     try:
@@ -38,7 +43,8 @@ async def lifespan(app: FastAPI):
         close_pool()
 
 
-app = FastAPI(lifespan=lifespan)
+# 모든 API에 인증을 건다. 역할을 지정하지 않은 API는 아무도 쓸 수 없다.
+app = FastAPI(lifespan=lifespan, dependencies=[Depends(authorize)])
 
 
 # 연결을 빌리지 못하면 아무것도 저장되지 않았으므로 다시 요청해도 안전하다.
@@ -59,15 +65,13 @@ class RunRequest(BaseModel):
     service: str
 
 
-# 승인 요청 DTO
+# 승인 요청 DTO. 승인자는 키에서 가져오므로 본문으로 받지 않는다.
 class ApproveRequest(BaseModel):
 
     model_config = ConfigDict(
         str_strip_whitespace=True,
         extra="forbid",
     )
-
-    decided_by: str = Field(min_length=1)
 
 
 # 거절 요청 DTO
@@ -78,13 +82,12 @@ class RejectRequest(BaseModel):
         extra="forbid",
     )
 
-    decided_by: str = Field(min_length=1)
-
     rejection_reason: str = Field(min_length=1)
 
 
 # 1. 서버 상태 확인
 @app.get("/health")
+@public
 def health():
 
     return {
@@ -94,6 +97,7 @@ def health():
 
 # 2. Agent 실행 요청
 @app.post("/runs", status_code=202)
+@allow("requester")
 def create_run_api(request: RunRequest):
 
     created_run = create_run(request.service)
@@ -107,6 +111,7 @@ def create_run_api(request: RunRequest):
 
 # 3. Run 조회
 @app.get("/runs/{run_id}")
+@allow("requester", "approver")
 def get_run_api(run_id: UUID):
 
     found_run = get_run(run_id)
@@ -123,6 +128,7 @@ def get_run_api(run_id: UUID):
 
 # 4. 승인 요청 조회
 @app.get("/approvals/{approval_id}")
+@allow("approver")
 def get_approval_api(approval_id: UUID):
 
     approval = get_approval(approval_id)
@@ -139,16 +145,18 @@ def get_approval_api(approval_id: UUID):
 
 # 5. 사용자 승인
 @app.post("/approvals/{approval_id}/approve")
+@allow("approver")
 def approve_api(
     approval_id: UUID,
     request: ApproveRequest,
+    api_key: ApiKey = Depends(authorize),
 ):
 
     try:
 
         approval = approve_approval(
             approval_id=approval_id,
-            decided_by=request.decided_by,
+            decided_by=api_key.name,
         )
 
         return approval
@@ -170,16 +178,18 @@ def approve_api(
 
 # 6. 사용자 거절
 @app.post("/approvals/{approval_id}/reject")
+@allow("approver")
 def reject_api(
     approval_id: UUID,
     request: RejectRequest,
+    api_key: ApiKey = Depends(authorize),
 ):
 
     try:
 
         approval = reject_approval(
             approval_id=approval_id,
-            decided_by=request.decided_by,
+            decided_by=api_key.name,
             rejection_reason=request.rejection_reason,
         )
 

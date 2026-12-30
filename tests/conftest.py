@@ -1,6 +1,13 @@
+import http.client
+import json
 import os
+import socket
+import subprocess
+import sys
+import time
 
 from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import contextmanager
 from pathlib import Path
 
 # app을 불러오기 전에 정한다. .env는 이미 있는 값을 덮어쓰지 않는다.
@@ -11,6 +18,7 @@ import pytest
 
 from psycopg.rows import dict_row
 
+from app.auth import create_key
 from app.runtime.tool_process import ToolTimeoutError
 from app.storage.database import close_pool, get_connection
 from app.storage.job_repository import claim_job, recover_expired_jobs
@@ -55,6 +63,27 @@ def no_llm_client(monkeypatch):
         raise AssertionError("LLM client is blocked in tests")
 
     monkeypatch.setattr("app.runtime.llm.create_client", blocked)
+
+
+# 테스트가 사용자의 키 파일을 읽거나 고치지 못하게 한다.
+@pytest.fixture(autouse=True)
+def keys_path(tmp_path, monkeypatch):
+
+    path = tmp_path / "api-keys"
+
+    monkeypatch.setenv("API_KEYS_FILE", str(path))
+
+    return path
+
+
+# 역할별 임시 키의 원문. 요청자는 lee, 승인자는 kim이다.
+@pytest.fixture
+def api_keys(keys_path):
+
+    return {
+        "requester": create_key("lee", "requester", keys_path),
+        "approver": create_key("kim", "approver", keys_path),
+    }
 
 
 # ===== 테스트 전용 DB =====
@@ -161,3 +190,80 @@ def request_ticket_approval():
     )
 
     return run_id, approval
+
+
+def wait_until(condition, seconds=5):
+
+    deadline = time.monotonic() + seconds
+
+    while not condition():
+
+        assert time.monotonic() < deadline, "시간 안에 조건을 만족하지 못함"
+
+        time.sleep(0.02)
+
+
+# ===== API 프로세스 =====
+
+@contextmanager
+def running_api(output=subprocess.DEVNULL):
+
+    with socket.socket() as probe:
+
+        probe.bind(("127.0.0.1", 0))
+
+        port = probe.getsockname()[1]
+
+    process = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "app.api:app",
+         "--host", "127.0.0.1", "--port", str(port)],
+        cwd=ROOT, env={**os.environ, "API_DB_POOL_SIZE": "1"},
+        stdout=output, stderr=output,
+    )
+
+    def ready():
+
+        assert process.poll() is None, "API가 시작하지 못함"
+
+        try:
+            return request(port, "GET", "/health")[0] == 200
+        except OSError:
+            return False
+
+    try:
+
+        wait_until(ready, 15)
+
+        yield port
+
+    finally:
+
+        process.terminate()
+
+        process.wait(timeout=10)
+
+
+def request(port, method, path, body=None, key=None, authorization=None):
+
+    headers = {"Content-Type": "application/json"}
+
+    if key is not None:
+        authorization = f"Bearer {key}"
+
+    if authorization is not None:
+        headers["Authorization"] = authorization
+
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+
+    try:
+
+        conn.request(
+            method, path, None if body is None else json.dumps(body), headers
+        )
+
+        response = conn.getresponse()
+
+        return response.status, response.headers, response.read().decode()
+
+    finally:
+        conn.close()

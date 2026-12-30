@@ -22,6 +22,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -43,7 +44,7 @@ os.environ["POSTGRES_DB"] = LOAD_DB
 
 import psycopg  # noqa: E402
 
-from app import metrics  # noqa: E402
+from app import auth, metrics  # noqa: E402
 from app.storage.database import connection_options, get_connection  # noqa: E402
 from experiments import recovery_check  # noqa: E402
 
@@ -51,6 +52,9 @@ from experiments import recovery_check  # noqa: E402
 LOG_ROOT = ROOT / "logs" / "load"
 
 API_PORT = 8123
+
+# 역할별 실험용 키. API를 켤 때 새로 만들고 원문은 메모리에만 둔다.
+API_KEYS: dict[str, str] = {}
 
 WARMUP = 1.0
 
@@ -276,8 +280,38 @@ def wait_for_first_claims(count: int, log_dir: Path) -> None:
     sys.exit("중단: 30초 안에 시작하지 못한 Worker가 있습니다")
 
 
+def api_headers(role: str) -> dict:
+
+    return {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {API_KEYS[role]}",
+    }
+
+
+# 사용자의 키 파일 대신 임시 폴더의 키 파일을 쓴다.
+@contextmanager
+def temporary_keys():
+
+    with tempfile.TemporaryDirectory() as folder:
+
+        path = Path(folder) / "api-keys"
+
+        for role in auth.ROLES:
+            API_KEYS[role] = auth.create_key(f"load-{role}", role, path)
+
+        yield path
+
+
 @contextmanager
 def running_api(log_dir: Path):
+
+    with temporary_keys() as path, api_process(log_dir, path) as process:
+
+        yield process
+
+
+@contextmanager
+def api_process(log_dir: Path, keys_path: Path):
 
     check_target()
 
@@ -293,7 +327,7 @@ def running_api(log_dir: Path):
          "--port", str(API_PORT), "--log-level", "warning",
          # 느린 요청 속도에서 유휴 연결이 끊겨 생기는 오류를 막는다.
          "--timeout-keep-alive", "75"],
-        "api", log_dir, child_env(),
+        "api", log_dir, child_env(API_KEYS_FILE=str(keys_path)),
     )
 
     try:
@@ -850,7 +884,7 @@ class Client:
 
             conn.request(
                 "POST", "/runs", json.dumps({"service": service}),
-                {"Content-Type": "application/json"},
+                api_headers("requester"),
             )
 
             response = conn.getresponse()
@@ -1540,8 +1574,8 @@ def approve(approval_id) -> str:
 
         conn.request(
             "POST", f"/approvals/{approval_id}/approve",
-            json.dumps({"decided_by": "load-lab"}),
-            {"Content-Type": "application/json"},
+            json.dumps({}),
+            api_headers("approver"),
         )
 
         response = conn.getresponse()
