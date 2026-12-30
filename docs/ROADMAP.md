@@ -4,7 +4,7 @@
 
 이 문서는 방향과 순서를 정한다. 작업별 계획과 검증 결과는 `docs/tasks/`에, 구현 설명은 [README](../README.md)에 둔다.
 
-- 기준일: 2026-12-29, [T-007](tasks/T-007.md) 반영
+- 기준일: 2026-12-30, [T-008](tasks/T-008.md) 반영
 - 상태는 코드를 읽고 판단했다. 직접 실행해 확인한 결과는 각 작업 기록에 남긴다.
 
 ## 마인드맵
@@ -61,6 +61,7 @@
 | --- | --- | --- | --- |
 | 장애 대응 | Worker 종료 후 이어서 실행 | ● | [`recover_expired_jobs`](../app/storage/job_repository.py)와 [`agent.py`](../app/runtime/agent.py)의 체크포인트 복원 |
 | | 승인 후 이어서 실행 | ● | [`agent.py`](../app/runtime/agent.py)가 [`approval_repository.py`](../app/storage/approval_repository.py)에 저장된 행동을 실행. [`test_approval_flow.py`](../tests/test_approval_flow.py)로 검증 |
+| | 섞인 장애에서 복구 평가 | ◐ | [`load_lab.py`](../experiments/load_lab.py)의 `chaos`와 [`recovery_check.py`](../experiments/recovery_check.py). 완료 표시만 남은 Run이 실패로 끝날 수 있음 ([T-008](tasks/T-008.md)) |
 | | 일시적 오류 재시도, backoff | ◐ | DB 오류와 조회 도구 시간 초과를 [`retry_job`](../app/storage/job_repository.py)으로 재시도함. [`test_retry.py`](../tests/test_retry.py)로 검증. 도구가 직접 낸 오류는 바로 `FAILED` |
 | | circuit breaker | ○ | |
 | 관측성 | 단계별 실행 이력 | ● | [`run_steps`](../sql/002_create_run_steps.sql) |
@@ -91,16 +92,16 @@
 | 4 | Human Approval 및 Execution Reliability | 승인 요청과 결정 저장, 승인 후 실행 재개, 멱등성 키로 티켓 중복 생성 방지 ([T-002](tasks/T-002.md)) |
 | 5-1 | 측정 | Worker 이벤트를 JSON 로그로 기록하고 대기·처리 시간, 실패율, DB 연결 수 집계 ([T-003](tasks/T-003.md)) |
 | 5-2 | 부하 | 요청과 Worker 수를 늘려 실험. DB에 매번 새로 연결하는 CPU 비용이 가장 먼저 막힘 ([T-004](tasks/T-004.md)) |
-| 5-3 일부 | DB 커넥션 풀 | 같은 조건에서 처리량 약 2.9배. 연결 끊김과 풀 고갈 동작 검증 ([T-005](tasks/T-005.md)) |
-| 5-3 일부 | 빈 큐에서 쉬는 시간 | 0.05초에서 1초까지 점점 늘려 쉼. 초당 14건에서 대기 시간 0.43초 → 0.02초 ([T-009](tasks/T-009.md)) |
-| 5-3 일부 | 일시적 DB 오류 재시도 | 연결을 반복해서 끊어도 실패한 Job 5~12건 → 0건 ([T-006](tasks/T-006.md)) |
-| 5-3 일부 | 도구 고갈 | 멈춘 조회 도구를 강제로 끝내고 교체. 함께 실패한 정상 Job 300건 중 약 163건 → 0건 ([T-007](tasks/T-007.md)) |
+| 5-3 | DB 커넥션 풀 | 같은 조건에서 처리량 약 2.9배. 연결 끊김과 풀 고갈 동작 검증 ([T-005](tasks/T-005.md)) |
+| 5-3 | 빈 큐에서 쉬는 시간 | 0.05초에서 1초까지 점점 늘려 쉼. 초당 14건에서 대기 시간 0.43초 → 0.02초 ([T-009](tasks/T-009.md)) |
+| 5-3 | 일시적 DB 오류 재시도 | 연결을 반복해서 끊어도 실패한 Job 5~12건 → 0건 ([T-006](tasks/T-006.md)) |
+| 5-3 | 도구 고갈 | 멈춘 조회 도구를 강제로 끝내고 교체. 함께 실패한 정상 Job 300건 중 약 163건 → 0건 ([T-007](tasks/T-007.md)) |
+| 5-3 | 장애 재현 및 Evaluation | 네 장애를 섞어 반복 실행. 완료율 86.2% → 99.7%, 중복 티켓 0건. 답변까지 저장하고 `FAILED`가 된 2건은 후속 ([T-008](tasks/T-008.md)) |
 
 ### 예정
 
 | Stage | 주제 | 할 일 | 끝났다고 볼 기준 |
 | --- | --- | --- | --- |
-| 5-3 | 장애 재현 및 Evaluation | 장애 시나리오를 반복 실행해 복구 성공 여부와 중복 실행 평가(T-008) | 같은 조건에서 개선 전후를 비교한다 |
 | 6 | 실제 LLM 및 LangGraph 비교 | 실제 모델에 Stage 5에서 모은 데이터를 연결하고, 같은 시나리오에서 직접 구현한 런타임과 LangGraph 비교 | 실제 장애 데이터를 분석하고 승인받은 조치만 실행한다. 두 런타임의 비교 결과가 있다 |
 
 ## 지금 하지 않을 것

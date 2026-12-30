@@ -8,6 +8,7 @@ uv run python -m experiments.load_lab compare --workers 8
 uv run python -m experiments.load_lab outage --workers 8
 uv run python -m experiments.load_lab kill --workers 8
 uv run python -m experiments.load_lab hang --workers 4
+uv run python -m experiments.load_lab chaos --workers 8 --seeds 1 2 3
 uv run python -m experiments.load_lab idle --workers 64
 uv run python -m experiments.load_lab drop
 """
@@ -16,6 +17,7 @@ import argparse
 import http.client
 import json
 import os
+import random
 import signal
 import socket
 import subprocess
@@ -42,7 +44,8 @@ os.environ["POSTGRES_DB"] = LOAD_DB
 import psycopg  # noqa: E402
 
 from app import metrics  # noqa: E402
-from app.storage.database import get_connection  # noqa: E402
+from app.storage.database import connection_options, get_connection  # noqa: E402
+from experiments import recovery_check  # noqa: E402
 
 
 LOG_ROOT = ROOT / "logs" / "load"
@@ -52,6 +55,9 @@ API_PORT = 8123
 WARMUP = 1.0
 
 MIN_FREE_MEMORY_GB = 2
+
+# chaos에서 도구마다 걸리는 시간
+CHAOS_TOOL_DELAY = 0.2
 
 CLOCK_TICKS = os.sysconf("SC_CLK_TCK")
 
@@ -216,16 +222,11 @@ def stop_all(processes) -> None:
             process.wait()
 
 
-@contextmanager
-def running_workers(count: int, log_dir: Path, variant: str = "base"):
-
-    check_target()
+def spawn_worker(name: str, log_dir: Path, variant: str, **extra):
 
     command = ["-m", "app.worker"]
 
-    extra = {}
-
-    if variant in ("direct", "no-check", "hang"):
+    if variant in ("direct", "no-check", "hang", "chaos"):
         command = ["-m", "experiments.load_lab", "patched-worker", variant]
 
     elif variant == "pool-2":
@@ -234,8 +235,18 @@ def running_workers(count: int, log_dir: Path, variant: str = "base"):
     elif variant == "sync-off":
         extra["PGOPTIONS"] = "-c synchronous_commit=off"
 
+    return spawn(command, name, log_dir, child_env(**extra))
+
+
+@contextmanager
+def running_workers(
+    count: int, log_dir: Path, variant: str = "base", **extra
+):
+
+    check_target()
+
     processes = [
-        spawn(command, f"worker-{n}", log_dir, child_env(**extra))
+        spawn_worker(f"worker-{n}", log_dir, variant, **extra)
         for n in range(count)
     ]
 
@@ -321,10 +332,49 @@ def search_logs_hang(service: str) -> list[str]:
     return ["ERROR: Database connection timeout"]
 
 
+# 실제 도구처럼 시간이 걸리고 가끔 멈추는 로그 조회
+def search_logs_chaos(service: str) -> list[str]:
+
+    from app.runtime.tools import search_logs
+
+    time.sleep(CHAOS_TOOL_DELAY)
+
+    if random.random() < float(os.environ["CHAOS_HANG_RATE"]):
+        time.sleep(600)
+
+    return search_logs(service)
+
+
+def get_runbook_chaos(topic: str) -> str:
+
+    from app.runtime.tools import get_runbook
+
+    time.sleep(CHAOS_TOOL_DELAY)
+
+    return get_runbook(topic)
+
+
+# 티켓은 저장됐지만 단계는 저장되지 않은 순간을 늘린다.
+def create_ticket_chaos(**args) -> dict:
+
+    from app.runtime.tools import create_ticket
+
+    ticket = create_ticket(**args)
+
+    time.sleep(CHAOS_TOOL_DELAY)
+
+    return ticket
+
+
 # 앱 코드를 바꾸지 않고 연결 방식이나 도구만 바꾼 비교용 Worker
 def patched_worker(variant: str) -> None:
 
-    check_target()
+    # chaos는 DB 접속이 막힌 동안에도 Worker를 켜므로 설정만 확인한다.
+    if variant != "chaos":
+        check_target()
+
+    elif connection_options()["dbname"] != LOAD_DB:
+        sys.exit("중단: 실험 DB가 아닙니다")
 
     from app import worker
     from app.storage import database
@@ -340,6 +390,18 @@ def patched_worker(variant: str) -> None:
         TOOL_REGISTRY["search_logs"]["function"] = search_logs_hang
 
         TOOL_REGISTRY["search_logs"]["timeout_seconds"] = 0.5
+
+    elif variant == "chaos":
+
+        from app.runtime.registry import TOOL_REGISTRY
+
+        TOOL_REGISTRY["search_logs"]["function"] = search_logs_chaos
+
+        TOOL_REGISTRY["search_logs"]["timeout_seconds"] = 1
+
+        TOOL_REGISTRY["get_runbook"]["function"] = get_runbook_chaos
+
+        TOOL_REGISTRY["create_ticket"]["function"] = create_ticket_chaos
 
     else:
 
@@ -762,6 +824,9 @@ class Client:
 
         self.results = []
 
+        # 접수 응답을 받은 Run
+        self.run_ids = []
+
         self.local = threading.local()
 
     # 요청 시각을 넘기면 밀려서 늦게 보낸 시간도 응답 시간에 포함한다.
@@ -788,9 +853,12 @@ class Client:
 
             response = conn.getresponse()
 
-            response.read()
+            body = response.read()
 
             status = response.status
+
+            if status == 202:
+                self.run_ids.append(json.loads(body)["run_id"])
 
             # 처리하지 못한 예외(500)가 나면 uvicorn이 연결을 닫는다.
             if status == 500:
@@ -1037,7 +1105,7 @@ def final_state(deadline: float) -> dict:
             [left] = conn.execute(
                 """
                 SELECT COUNT(*) FROM jobs
-                WHERE status IN ('QUEUED', 'RUNNING')
+                WHERE status IN ('QUEUED', 'RUNNING', 'WAITING_APPROVAL')
                 """
             ).fetchone()
 
@@ -1077,6 +1145,19 @@ def final_state(deadline: float) -> dict:
 
 
 # ===== 반복되는 연결 끊김 =====
+
+# 끊은 연결마다 트랜잭션 도중이었는지 반환한다.
+def cut_worker_connections(admin) -> list[bool]:
+
+    return [row[0] for row in admin.execute(
+        """
+        SELECT state <> 'idle', pg_terminate_backend(pid)
+        FROM pg_stat_activity
+        WHERE datname = %s AND application_name LIKE 'worker-%%'
+        """,
+        (LOAD_DB,),
+    ).fetchall()]
+
 
 # 부하 중에 Worker의 DB 연결만 주기적으로 모두 끊는다.
 def stage_kill(args) -> None:
@@ -1122,18 +1203,11 @@ def stage_kill(args) -> None:
 
             time.sleep(args.interval)
 
-            rows = admin.execute(
-                """
-                SELECT state <> 'idle', pg_terminate_backend(pid)
-                FROM pg_stat_activity
-                WHERE datname = %s AND application_name LIKE 'worker-%%'
-                """,
-                (LOAD_DB,),
-            ).fetchall()
+            rows = cut_worker_connections(admin)
 
             killed += len(rows)
 
-            active += sum(bool(row[0]) for row in rows)
+            active += sum(bool(row) for row in rows)
 
         for thread in threads:
             thread.join()
@@ -1371,6 +1445,379 @@ def stage_outage(args) -> None:
     })
 
 
+# ===== 섞인 장애 =====
+
+OUTAGE_SECONDS = 10
+
+
+# 시드가 같으면 같은 시각에 같은 장애를 낸다.
+def fault_schedule(rng, seconds: float, faults: list[str]) -> list[tuple]:
+
+    schedule = []
+
+    outage_at = rng.uniform(0.35, 0.55) * seconds
+
+    if "outage" in faults:
+
+        schedule += [
+            (outage_at, "outage_start"),
+            (outage_at + OUTAGE_SECONDS, "outage_end"),
+        ]
+
+    if "cut" in faults:
+
+        schedule += [
+            (number * 0.5 + rng.uniform(0, 0.4), "cut")
+            for number in range(1, int(seconds / 0.5))
+        ]
+
+    if "crash" in faults:
+
+        schedule += [
+            (number * 5 + rng.uniform(-1, 1), "crash")
+            for number in range(1, int(seconds / 5))
+        ]
+
+        # 접속이 막힌 동안에도 한 번은 반드시 종료한다.
+        if "outage" in faults:
+            schedule.append((outage_at + OUTAGE_SECONDS / 2, "crash"))
+
+    return sorted(schedule)
+
+
+# Worker가 마지막으로 가져가서 아직 끝내지 않은 Run
+def running_run(log_dir: Path, name: str) -> str | None:
+
+    run_id = None
+
+    lines = (log_dir / f"{name}.jsonl").read_text().splitlines()
+
+    for event in metrics.parse_lines(lines)[0]:
+
+        if event["event"] == "job_claimed":
+            run_id = event["run_id"]
+
+        elif event["event"] == "job_finished":
+            run_id = None
+
+    return run_id
+
+
+# 대기 중인 승인 요청을 찾아 API로 승인한다. 실패하면 다음 조회 때 다시 한다.
+def approve_all(stop_event: threading.Event, responses: Counter) -> None:
+
+    while not stop_event.is_set():
+
+        try:
+
+            with get_connection() as conn:
+
+                conn.autocommit = True
+
+                while not stop_event.wait(0.2):
+
+                    rows = conn.execute(
+                        "SELECT id FROM approvals WHERE status = 'PENDING' "
+                        "ORDER BY requested_at"
+                    ).fetchall()
+
+                    for [approval_id] in rows:
+
+                        responses[approve(approval_id)] += 1
+
+        except psycopg.OperationalError:
+
+            stop_event.wait(0.5)
+
+
+def approve(approval_id) -> str:
+
+    conn = http.client.HTTPConnection("127.0.0.1", API_PORT, timeout=30)
+
+    try:
+
+        conn.request(
+            "POST", f"/approvals/{approval_id}/approve",
+            json.dumps({"decided_by": "load-lab"}),
+            {"Content-Type": "application/json"},
+        )
+
+        response = conn.getresponse()
+
+        response.read()
+
+        return str(response.status)
+
+    except (OSError, http.client.HTTPException) as error:
+
+        return type(error).__name__
+
+    finally:
+        conn.close()
+
+
+# 실행을 방해한 장애를 (시각, Run, 종류, 재시도 예약 여부)로 모은다.
+def find_hits(events, crashes, outages) -> list[tuple]:
+
+    hits = [
+        (at, run_id, "crash", False)
+        for at, run_id in crashes if run_id is not None
+    ]
+
+    for event in events:
+
+        if (
+            event["event"] != "job_finished"
+            or event["outcome"] in ("completed", "waiting_approval")
+        ):
+            continue
+
+        at = datetime.fromisoformat(event["ts"])
+
+        if event["error_type"] in ("ToolTimeoutError", "TimeoutError"):
+            kind = "hang"
+
+        # 연결을 기다리다 실패한 기록은 접속이 풀린 뒤에도 남는다.
+        elif any(
+            start <= at and (at - end).total_seconds() < 6
+            for start, end in outages
+        ):
+            kind = "outage"
+
+        else:
+            kind = "cut"
+
+        hits.append((at, event["run_id"], kind, event["outcome"] == "retry"))
+
+    return sorted(hits)
+
+
+# 첫 장애부터 완료까지 걸린 시간을 처음 겪은 장애와 복구 방법별로 나눈다.
+def recovery_times(runs: list[dict], hits: list[tuple]) -> dict:
+
+    first = {}
+
+    for at, run_id, kind, retried in hits:
+        first.setdefault(run_id, (at, kind, retried))
+
+    groups = {}
+
+    for run in runs:
+
+        if run["status"] != "COMPLETED" or run["failure_count"] == 0:
+            continue
+
+        if run["id"] not in first:
+
+            groups.setdefault("unknown", []).append(0.0)
+
+            continue
+
+        at, kind, retried = first[run["id"]]
+
+        took = (run["finished_at"] - at).total_seconds()
+
+        names = ["all", kind]
+
+        if run["failure_count"] == 1:
+            names += ["once", "once_retry" if retried else "once_lease"]
+
+        for name in names:
+            groups.setdefault(name, []).append(took)
+
+    return {
+        name: {
+            key: round(value, 1)
+            for key, value in metrics.describe(values).items()
+        }
+        for name, values in sorted(groups.items())
+    }
+
+
+def run_chaos(args, seed: int, log_dir: Path) -> dict:
+
+    log_dir.mkdir()
+
+    reset(0)
+
+    rng = random.Random(seed)
+
+    schedule = fault_schedule(rng, args.seconds, args.faults)
+
+    worker_env = {
+        "APPROVAL_LAB": "1",
+        "CHAOS_HANG_RATE": "0.03" if "hang" in args.faults else "0",
+        # 강제 종료해도 출력이 남게 한다.
+        "PYTHONUNBUFFERED": "1",
+    }
+
+    names = [f"worker-{n}" for n in range(args.workers)]
+
+    crashes, outages, approvals = [], [], Counter()
+
+    cuts = exited = 0
+
+    client = Client()
+
+    stop_event = threading.Event()
+
+    with (
+        admin_connection() as admin,
+        running_workers(
+            args.workers, log_dir, "chaos", **worker_env
+        ) as workers,
+        running_api(log_dir) as api,
+    ):
+
+        time.sleep(3)
+
+        begin = time.perf_counter()
+
+        total = int(args.rate * args.seconds)
+
+        def loop(offset):
+
+            for number in range(offset, total, 80):
+
+                scheduled = begin + number / args.rate
+
+                time.sleep(max(scheduled - time.perf_counter(), 0))
+
+                client.post(scheduled, ("payment", "order")[number % 2])
+
+        threads = [
+            threading.Thread(target=loop, args=(n,)) for n in range(80)
+        ]
+
+        approver = threading.Thread(
+            target=approve_all, args=(stop_event, approvals)
+        )
+
+        for thread in [*threads, approver]:
+            thread.start()
+
+        # 실행 중인 Worker를 골라 강제 종료하고 바로 새로 켠다.
+        def crash():
+
+            busy = [
+                n for n, name in enumerate(names)
+                if workers[n].poll() is None and running_run(log_dir, name)
+            ]
+
+            n = rng.choice(busy or range(args.workers))
+
+            workers[n].kill()
+
+            workers[n].wait()
+
+            crashes.append((
+                datetime.now(timezone.utc), running_run(log_dir, names[n])
+            ))
+
+            names[n] = f"worker-{n}-{len(crashes)}"
+
+            workers[n] = spawn_worker(
+                names[n], log_dir, "chaos", **worker_env
+            )
+
+        try:
+
+            for at, kind in schedule:
+
+                time.sleep(max(begin + at - time.perf_counter(), 0))
+
+                if kind == "cut":
+                    cuts += len(cut_worker_connections(admin))
+
+                elif kind == "crash":
+                    crash()
+
+                elif kind == "outage_start":
+
+                    blocked_at = datetime.now(timezone.utc)
+
+                    set_outage(admin, True)
+
+                else:
+
+                    set_outage(admin, False)
+
+                    outages.append((blocked_at, datetime.now(timezone.utc)))
+
+            for thread in threads:
+                thread.join()
+
+            # Lease 만료(30초)를 여러 번 겪은 Job까지 기다린다.
+            final_state(time.perf_counter() + 150)
+
+            exited = sum(p.poll() is not None for p in [*workers, api])
+
+        finally:
+
+            set_outage(admin, False)
+
+            stop_event.set()
+
+            approver.join()
+
+    with get_connection() as conn:
+
+        result = recovery_check.check(conn, client.run_ids)
+
+        runs = recovery_check.load_runs(conn)
+
+    hits = find_hits(read_worker_events(log_dir), crashes, outages)
+
+    # 문제가 있는 Run은 원인을 찾을 수 있게 따로 남긴다.
+    with open(log_dir / "problems.jsonl", "w") as file:
+
+        for run in runs:
+
+            if found := recovery_check.problems(run):
+
+                file.write(json.dumps({
+                    "problems": found, **run,
+                    "hits": [
+                        [str(at), kind] for at, run_id, kind, _ in hits
+                        if run_id == run["id"]
+                    ],
+                }, ensure_ascii=False, default=str) + "\n")
+
+    return {
+        "stage": "chaos",
+        "seed": seed,
+        "workers": args.workers,
+        "rate": args.rate,
+        "faults": args.faults,
+        "responses": dict(Counter(
+            str(status) for _, _, status in client.results
+        )),
+        "approval_responses": dict(approvals),
+        **result,
+        "cut_connections": cuts,
+        "crashes": len(crashes),
+        # 실행 중인 Job을 실제로 방해한 횟수
+        "hits": dict(Counter(kind for _, _, kind, _ in hits)),
+        "disrupted_runs": sum(run["failure_count"] > 0 for run in runs),
+        # 티켓은 있는데 단계가 저장되지 않아 다시 요청한 횟수
+        "tickets_reused": sum(
+            path.read_text().count("[TICKET] Existing ticket returned")
+            for path in log_dir.glob("worker-*.out")
+        ),
+        "recovery_seconds": recovery_times(runs, hits),
+        "exited_processes": exited,
+    }
+
+
+def stage_chaos(args) -> None:
+
+    log_dir = new_log_dir("chaos")
+
+    for seed in args.seeds:
+
+        save(log_dir, run_chaos(args, seed, log_dir / str(seed)))
+
+
 def main() -> None:
 
     # 종료 요청을 받아도 finally에서 자식 프로세스를 정리한다.
@@ -1385,7 +1832,9 @@ def main() -> None:
     commands.add_parser("drop").set_defaults(run=lambda args: drop())
 
     patched = commands.add_parser("patched-worker")
-    patched.add_argument("variant", choices=["direct", "no-check", "hang"])
+    patched.add_argument(
+        "variant", choices=["direct", "no-check", "hang", "chaos"]
+    )
     patched.set_defaults(run=lambda args: patched_worker(args.variant))
 
     workers = commands.add_parser("workers", help="A. Worker 수 늘리기")
@@ -1436,6 +1885,17 @@ def main() -> None:
     hang.add_argument("--rate", type=float, default=11)
     hang.add_argument("--seconds", type=float, default=30)
     hang.set_defaults(run=stage_hang)
+
+    chaos = commands.add_parser("chaos", help="네 가지 장애를 섞기")
+    chaos.add_argument("--workers", type=int, required=True)
+    chaos.add_argument("--seeds", type=int, nargs="+", default=[1])
+    chaos.add_argument("--rate", type=float, default=5)
+    chaos.add_argument("--seconds", type=float, default=60)
+    chaos.add_argument(
+        "--faults", nargs="+", default=["cut", "crash", "outage", "hang"],
+        choices=["cut", "crash", "outage", "hang", "none"],
+    )
+    chaos.set_defaults(run=stage_chaos)
 
     idle = commands.add_parser("idle", help="일이 없을 때 DB 조회 수")
     idle.add_argument("--workers", type=int, required=True)

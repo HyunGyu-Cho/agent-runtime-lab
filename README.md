@@ -10,7 +10,7 @@
 
 **최종 목표:** 실제로 재현한 장애를 AI가 분석하고, 사람의 승인을 받아 안전하게 복구하는 백엔드를 만듭니다.
 
-**현재: Stage 5-3 진행 중 (DB 커넥션 풀, 유휴 대기, 재시도, 도구 격리 완료)**
+**현재: Stage 5 완료 (측정, 부하, 장애 복구 평가)**
 
 - **되는 것:** 모의 장애 데이터를 분석해 보고서를 작성합니다. Worker가 종료돼도 다른 Worker가 저장된 단계부터 이어서 실행합니다.
 - **승인 후 실행:** 사람이 승인하면 작업을 재개하고, 중간에 Worker가 종료돼도 티켓을 한 번만 생성합니다.
@@ -266,6 +266,9 @@ uv run python -m experiments.load_lab kill --workers 8
 # 일부 요청의 도구를 멈추게 하기
 uv run python -m experiments.load_lab hang --workers 4
 
+# 연결 끊기, Worker 강제 종료, 접속 중단, 도구 멈춤을 섞어 복구 결과 평가
+uv run python -m experiments.load_lab chaos --workers 8 --seeds 1 2 3
+
 # 일이 없을 때 DB 조회 수
 uv run python -m experiments.load_lab idle --workers 64
 
@@ -280,6 +283,8 @@ uv run python -m experiments.load_lab drop
 | 커넥션 풀 (현재) | 72.1건 |
 
 전체 측정값과 한계는 [T-004](docs/tasks/T-004.md)(적용 전)와 [T-005](docs/tasks/T-005.md)(적용 후)에 있습니다.
+
+네 장애를 섞은 실험에서는 접수한 1,365건 중 1,361건(99.7%)이 완료됐고 중복 티켓은 없었습니다. 남은 실패의 원인은 [T-008](docs/tasks/T-008.md)에 있습니다.
 
 ### 커넥션 풀 크기
 
