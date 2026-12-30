@@ -168,6 +168,20 @@ LLM_PROVIDER=ollama INCIDENT_LOG_DIR=<로그 폴더> uv run python -m app.worker
 
 원인은 DB 연결 끊김, DB 접속 중단, 도구 멈춤, Worker 강제 종료, 정상 중에서 고릅니다. 일부러 낸 장애로 채점한 결과와 한계는 [T-012](docs/tasks/T-012.md)에 있습니다.
 
+### LangGraph와 비교
+
+같은 LLM 어댑터와 도구를 쓰는 [LangGraph 버전](experiments/langgraph_agent.py)을 만들어 중단 후 재개, 승인, 중복 실행을 비교합니다. LangGraph는 `compare` 그룹에만 있고 앱은 쓰지 않습니다. 결과는 [T-013](docs/tasks/T-013.md)에 있습니다.
+
+```bash
+uv run --group compare python -m experiments.load_lab setup
+uv run --group compare python -m experiments.langgraph_lab crash
+uv run --group compare python -m experiments.langgraph_lab ticket
+uv run --group compare python -m experiments.langgraph_lab stall
+uv run --group compare python -m experiments.langgraph_lab cost
+uv run --group compare python -m experiments.langgraph_lab lines
+uv run --group compare python -m experiments.load_lab drop
+```
+
 ### 3. 요청 접수 및 결과 조회
 
 **터미널 3 · Client**
