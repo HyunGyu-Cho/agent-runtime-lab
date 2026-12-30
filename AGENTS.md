@@ -36,11 +36,13 @@ Python 3.12, uv, FastAPI, PostgreSQL을 사용한다. 아래 경로는 `app/` �
 | --- | --- |
 | 실행 한도와 실패 처리 | `runtime/agent.py`, `runtime/control_plane.py` |
 | 도구 입력과 권한 | `runtime/gateway.py`, `runtime/registry.py`, `runtime/schemas.py` |
+| API 인증과 역할 | `auth.py`, `api.py` |
 | 승인과 상태 전이 | `storage/state_machine.py`, `storage/approval_repository.py`, `api.py` |
 | 워커 재시도와 중복 처리 | `worker.py`, `storage/job_repository.py`, `storage/step_repository.py` |
+| 실패한 작업의 재실행 | `storage/recovery_repository.py`, `runtime/tools.py` |
 | DB 제약과 트랜잭션 | `storage/*_repository.py`와 저장소 루트의 `sql/` |
 
-요구사항이 모호하면 관련 PRD를, 설계 배경이 필요하면 해당 ADR을 찾아본다. 문서와 코드가 다르면 차이를 알린다.
+요구사항과 설계 배경은 `docs/tasks/`의 해당 작업 기록에서, 전체 방향은 `docs/ROADMAP.md`에서 찾아본다. 문서와 코드가 다르면 차이를 알린다.
 
 ## 5. 완료 조건별로 검증한다
 

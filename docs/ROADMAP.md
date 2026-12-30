@@ -15,12 +15,12 @@
 대규모 서비스를 안정적으로 운영하기
 │
 ├─ A. 데이터가 틀리지 않는가?
-│  ├─ 동시성·정합성 ◐
+│  ├─ 동시성·정합성 ●
 │  └─ 데이터베이스 ◐
 │
 ├─ B. 몰려도 버티는가?
 │  ├─ 처리 용량 ◐
-│  ├─ 서버 자원 ◐
+│  ├─ 서버 자원 ●
 │  └─ 네트워크 ◐
 │
 ├─ C. 고장 나도 살아나는가?
@@ -50,7 +50,7 @@
 | 영역 | 항목 | 상태 | 근거 또는 빈틈 |
 | --- | --- | --- | --- |
 | 처리 용량 | 부하 테스트, 한계 처리량 | ◐ | [`load_lab.py`](../experiments/load_lab.py)로 로컬 한계를 측정함. 실제 LLM 부하와 장시간 부하는 없음 |
-| 서버 자원 | 도구 실행 격리 | ● | 조회 도구는 [`tool_process.py`](../app/runtime/tool_process.py)의 별도 프로세스에서 실행하고, 시간이 지나면 강제로 끝냄. [`test_tool_process.py`](../tests/test_tool_process.py)로 검증 |
+| 서버 자원 | 도구 실행 격리 | ● | 로그와 매뉴얼 조회 도구는 [`tool_process.py`](../app/runtime/tool_process.py)의 별도 프로세스에서 실행하고, 시간이 지나면 강제로 끝냄. DB를 쓰는 도구는 Worker 안에서 실행하고 쿼리 시간을 제한함. [`test_tool_process.py`](../tests/test_tool_process.py)로 검증 |
 | | DB 연결 풀 | ● | [`database.py`](../app/storage/database.py). Worker 1개, API 4개. 끊김과 고갈은 [`test_pool.py`](../tests/test_pool.py)로 검증 ([T-005](tasks/T-005.md)) |
 | 네트워크 | DB 연결과 도구 실행 시간 제한 | ● | [`database.py`](../app/storage/database.py), [`gateway.py`](../app/runtime/gateway.py) |
 | | 로드밸런서, 다중 API 서버 | ○ | |
@@ -110,7 +110,7 @@
 
 모델을 먼저 바꾸고 데이터를 나중에 바꾼다. 둘을 함께 바꾸면 실패 원인을 구분하기 어렵다.
 
-### 진행 중 · Stage 7
+### 완료 · Stage 7
 
 승인받은 조치가 티켓 생성에서 끝나지 않고 실제 복구로 이어지게 한다.
 
