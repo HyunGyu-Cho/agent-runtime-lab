@@ -1,7 +1,7 @@
 import os
 import json
 
-from app.runtime.llm import FakeLLM
+from app.runtime.llm import FakeLLM, create_chat_llm
 from app.runtime.gateway import execute_tool, ApprovalRequired
 from app.runtime.schemas import ToolCall, Finish
 from app.runtime.control_plane import ControlPlane
@@ -50,9 +50,9 @@ def run(
         "worker_mode": job is not None,
     }
 
-    llm = FakeLLM()
+    llm = create_chat_llm() or FakeLLM()
 
-    control_plane = ControlPlane()
+    control_plane = ControlPlane(llm.max_tokens, llm.timeout_seconds)
 
     # 재개할 단계에 저장된 승인 기록
     approval = None
@@ -122,15 +122,25 @@ def run(
             step_number=control_plane.step + 1,
         )
 
+    llm.start(
+        run_id=job["run_id"] if job is not None else None,
+        scopes=execution_context["agent_scopes"],
+        deadline=control_plane.deadline,
+    )
+
     while True:
 
-        # 1. 실행 예산 검사
-        control_plane.before_llm_call(token_budget=100)
+        # 1. 실행 예산 검사 (승인된 행동을 실행할 때는 LLM을 호출하지 않는다)
+        control_plane.before_llm_call(
+            token_budget=(
+                0 if approval is not None else llm.estimate_tokens(context)
+            )
+        )
 
         step = control_plane.step
 
         # 2. 승인 기록이 있으면 저장된 행동을 그대로 사용
-        # 승인 전 제안에 쓴 토큰은 저장되지 않았으므로 아래에서 함께 기록한다.
+        # 제안에 쓴 토큰은 승인을 요청할 때 저장했다.
         if approval is not None:
 
             print(f"[APPROVAL] {approval['status']} {approval['id']}")
@@ -146,9 +156,9 @@ def run(
 
             raw_action = llm.decide(context)
 
-        # 3. 토큰 및 실행 시간 검사
-        control_plane.record_tokens(100)
+            control_plane.record_tokens(llm.used_tokens)
 
+        # 3. 실행 시간 검사
         control_plane.check_deadline()
 
         print(f"\n===== STEP {step} =====")
@@ -250,6 +260,7 @@ def run(
                 job=job,
                 step_number=step,
                 action=pending.action,
+                used_tokens=control_plane.used_tokens,
             )
 
             print(f"[APPROVAL ID] {approval['id']}")

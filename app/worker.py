@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from app.events import emit
 from app.runtime.agent import run
+from app.runtime.llm import LLMUnavailableError, create_chat_llm
 from app.runtime.tool_process import ToolTimeoutError
 from app.storage.database import close_pool, is_transient, open_pool
 from app.storage.step_repository import JobOwnershipLostError
@@ -202,7 +203,7 @@ def execute_job(job: dict) -> tuple[str, str | None]:
 
         transient = (
             is_transient(error)
-            or isinstance(error, ToolTimeoutError)
+            or isinstance(error, (ToolTimeoutError, LLMUnavailableError))
         )
 
         print(f"[JOB ERROR] {error_message}")
@@ -230,7 +231,7 @@ def execute_job(job: dict) -> tuple[str, str | None]:
 
         return "lease_lost", error_type
 
-    # 일시적 DB 오류와 조회 도구 시간 초과는 저장된 단계부터 다시 실행하도록 예약
+    # 일시적 DB·LLM 오류와 조회 도구 시간 초과는 저장된 단계부터 다시 실행하도록 예약
     if transient:
 
         if retry_job(job, error_message) == "QUEUED":
@@ -253,6 +254,9 @@ def execute_job(job: dict) -> tuple[str, str | None]:
 
 # Worker 메인 루프
 def main():
+
+    # LLM 설정이 잘못됐으면 Job을 가져가 실패시키기 전에 멈춘다.
+    create_chat_llm()
 
     open_pool(POOL_SIZE)
 

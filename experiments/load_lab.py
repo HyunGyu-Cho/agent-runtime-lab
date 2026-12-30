@@ -70,6 +70,8 @@ def child_env(**extra) -> dict:
         **os.environ,
         "APPROVAL_LAB": "0",
         "WORKER_DELAY": "0",
+        # 부하 실험이 실제 LLM을 호출하지 않게 한다.
+        "LLM_PROVIDER": "fake",
         **extra,
     }
 

@@ -3,6 +3,9 @@ import os
 from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
+# app을 불러오기 전에 정한다. .env는 이미 있는 값을 덮어쓰지 않는다.
+os.environ["LLM_PROVIDER"] = "fake"
+
 import psycopg
 import pytest
 
@@ -42,6 +45,16 @@ def local_tools(monkeypatch):
     yield
 
     executor.shutdown(wait=False)
+
+
+# 테스트가 실제 LLM에 연결하지 못하게 한다. 필요한 테스트만 다시 바꾼다.
+@pytest.fixture(autouse=True)
+def no_llm_client(monkeypatch):
+
+    def blocked(settings):
+        raise AssertionError("LLM client is blocked in tests")
+
+    monkeypatch.setattr("app.runtime.llm.create_client", blocked)
 
 
 # ===== 테스트 전용 DB =====

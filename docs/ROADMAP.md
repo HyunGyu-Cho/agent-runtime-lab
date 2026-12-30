@@ -4,7 +4,7 @@
 
 이 문서는 방향과 순서를 정한다. 작업별 계획과 검증 결과는 `docs/tasks/`에, 구현 설명은 [README](../README.md)에 둔다.
 
-- 기준일: 2026-12-30, [T-010](tasks/T-010.md) 반영
+- 기준일: 2026-12-30, [T-011](tasks/T-011.md) 반영
 - 상태는 코드를 읽고 판단했다. 직접 실행해 확인한 결과는 각 작업 기록에 남긴다.
 
 ## 마인드맵
@@ -49,7 +49,7 @@
 
 | 영역 | 항목 | 상태 | 근거 또는 빈틈 |
 | --- | --- | --- | --- |
-| 처리 용량 | 부하 테스트, 한계 처리량 | ◐ | [`load_lab.py`](../experiments/load_lab.py)로 로컬 한계를 측정함. 실제 LLM과 장시간 부하는 없음 |
+| 처리 용량 | 부하 테스트, 한계 처리량 | ◐ | [`load_lab.py`](../experiments/load_lab.py)로 로컬 한계를 측정함. 실제 LLM 부하와 장시간 부하는 없음 |
 | 서버 자원 | 도구 실행 격리 | ● | 조회 도구는 [`tool_process.py`](../app/runtime/tool_process.py)의 별도 프로세스에서 실행하고, 시간이 지나면 강제로 끝냄. [`test_tool_process.py`](../tests/test_tool_process.py)로 검증 |
 | | DB 연결 풀 | ● | [`database.py`](../app/storage/database.py). Worker 1개, API 4개. 끊김과 고갈은 [`test_pool.py`](../tests/test_pool.py)로 검증 ([T-005](tasks/T-005.md)) |
 | 네트워크 | DB 연결과 도구 실행 시간 제한 | ● | [`database.py`](../app/storage/database.py), [`gateway.py`](../app/runtime/gateway.py) |
@@ -62,7 +62,7 @@
 | 장애 대응 | Worker 종료 후 이어서 실행 | ● | [`recover_expired_jobs`](../app/storage/job_repository.py)와 [`agent.py`](../app/runtime/agent.py)의 체크포인트 복원 |
 | | 승인 후 이어서 실행 | ● | [`agent.py`](../app/runtime/agent.py)가 [`approval_repository.py`](../app/storage/approval_repository.py)에 저장된 행동을 실행. [`test_approval_flow.py`](../tests/test_approval_flow.py)로 검증 |
 | | 섞인 장애에서 복구 평가 | ◐ | [`load_lab.py`](../experiments/load_lab.py)의 `chaos`와 [`recovery_check.py`](../experiments/recovery_check.py). 답변 전에 세 번 방해받은 Run은 `FAILED` ([T-010](tasks/T-010.md)) |
-| | 일시적 오류 재시도, backoff | ◐ | DB 오류와 조회 도구 시간 초과를 [`retry_job`](../app/storage/job_repository.py)으로 재시도함. [`test_retry.py`](../tests/test_retry.py)로 검증. 도구가 직접 낸 오류는 바로 `FAILED` |
+| | 일시적 오류 재시도, backoff | ◐ | DB 오류, LLM 연결 오류, 조회 도구 시간 초과를 [`retry_job`](../app/storage/job_repository.py)으로 재시도함. [`test_retry.py`](../tests/test_retry.py)로 검증. 도구가 직접 낸 오류는 바로 `FAILED` |
 | | circuit breaker | ○ | |
 | 관측성 | 단계별 실행 이력 | ● | [`run_steps`](../sql/002_create_run_steps.sql) |
 | | 구조화 로그, 메트릭 | ◐ | [`events.py`](../app/events.py), [`metrics.py`](../app/metrics.py). Worker, DB 연결, 대기 Job 수를 측정함. API 응답 시간은 부하 실험에서만 잼 |
@@ -98,6 +98,16 @@
 | 5-3 | 도구 고갈 | 멈춘 조회 도구를 강제로 끝내고 교체. 함께 실패한 정상 Job 300건 중 약 163건 → 0건 ([T-007](tasks/T-007.md)) |
 | 5-3 | 장애 재현 및 Evaluation | 네 장애를 섞어 반복 실행. 완료율 86.2% → 99.7%, 중복 티켓 0건 ([T-008](tasks/T-008.md)) |
 | 5-3 | 답변과 완료 상태를 함께 저장 | 답변은 있는데 끝나지 않은 상태 31건 → 0건, 그 때문에 `FAILED`가 된 Run 2건 → 0건 ([T-010](tasks/T-010.md)) |
+
+### 진행 중 · Stage 6
+
+| 작업 | 할 일 | 상태 |
+| --- | --- | --- |
+| T-011 | 모의 데이터는 그대로 두고 FakeLLM 자리에 실제 LLM 연결 | 완료. 로컬 Qwen 사용 ([기록](tasks/T-011.md)) |
+| T-012 | Stage 5 로그로 실제 장애 원인을 분석하고 정답과 비교해 채점 | 예정 |
+| T-013 | 같은 모델·도구·시나리오로 LangGraph와 비교 | 예정 |
+
+모델을 먼저 바꾸고 데이터를 나중에 바꾼다. 둘을 함께 바꾸면 실패 원인을 구분하기 어렵다.
 
 ### 예정
 

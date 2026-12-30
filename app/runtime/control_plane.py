@@ -3,12 +3,12 @@ import time
 
 class ControlPlane:
 
-    def __init__(self):
+    def __init__(self, max_tokens: int = 2000, timeout_seconds: float = 30):
 
         # 실행 정책
         self.max_steps = 5
-        self.max_tokens = 2000
-        self.timeout_seconds = 30
+        self.max_tokens = max_tokens
+        self.timeout_seconds = timeout_seconds
 
         # 현재 사용량
         self.step = 0

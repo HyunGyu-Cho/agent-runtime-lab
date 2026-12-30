@@ -10,13 +10,14 @@
 
 **최종 목표:** 실제로 재현한 장애를 AI가 분석하고, 사람의 승인을 받아 안전하게 복구하는 백엔드를 만듭니다.
 
-**현재: Stage 5 완료 (측정, 부하, 장애 복구 평가)**
+**현재: Stage 6 진행 중 (로컬 LLM 연결 완료)**
 
 - **되는 것:** 모의 장애 데이터를 분석해 보고서를 작성합니다. Worker가 종료돼도 다른 Worker가 저장된 단계부터 이어서 실행합니다.
 - **승인 후 실행:** 사람이 승인하면 작업을 재개하고, 중간에 Worker가 종료돼도 티켓을 한 번만 생성합니다.
 - **측정:** 대기 시간, 처리 시간, 실패율, DB 연결 수를 로그에서 집계합니다.
 - **부하 실험:** DB 커넥션 풀을 적용해 Worker 8개의 처리량이 초당 약 25건에서 72건으로 늘었습니다.
-- **아직 아닌 것:** 실제 LLM과 실제 장애 데이터는 연결하지 않았습니다. 규칙 기반 `FakeLLM`을 사용하므로 외부 LLM API 키 없이 실행할 수 있습니다.
+- **실제 LLM:** 로컬 Ollama의 `qwen2.5:7b`로 모의 장애를 분석합니다. 설정하지 않으면 규칙 기반 `FakeLLM`을 사용합니다. ([LLM 선택](#llm-선택))
+- **아직 아닌 것:** 실제 장애 데이터는 연결하지 않았습니다. OpenAI는 설정만 있고 실제 호출로 확인하지 않았습니다.
 
 단계별 계획과 완료 기준은 [전체 로드맵](docs/ROADMAP.md)에 있습니다.
 
@@ -39,7 +40,7 @@ FastAPI는 접수 단계에서 `run_id`를 반환합니다. 이후 Worker가 독
 
 ### Stage 1–2 · 다음 행동을 누가 결정하고 실행하는가
 
-[FakeLLM](app/runtime/llm.py)은 현재 Context를 읽고 다음 행동을 제안합니다. [Agent](app/runtime/agent.py)는 응답 형식을 검증하고, [Tool Gateway](app/runtime/gateway.py)는 호출 권한과 인자를 검사한 뒤 도구를 실행합니다.
+[LLM](app/runtime/llm.py)은 현재 Context를 읽고 다음 행동을 제안합니다. [Agent](app/runtime/agent.py)는 응답 형식을 검증하고, [Tool Gateway](app/runtime/gateway.py)는 호출 권한과 인자를 검사한 뒤 도구를 실행합니다.
 
 | 단계 | 행동 | `payment` 실행 결과 |
 | --- | --- | --- |
@@ -47,7 +48,7 @@ FastAPI는 접수 단계에서 `run_id`를 반환합니다. 이후 Worker가 독
 | 2 | `get_runbook` | `database_timeout` 대응 절차를 `context.manual`에 저장 |
 | 3 | `finish` | 로그와 대응 절차를 합친 보고서를 반환 |
 
-- [Control Plane](app/runtime/control_plane.py)은 최대 5단계, 2,000토큰, 30초의 실행 제한을 적용합니다. 현재 토큰은 단계당 100으로 모의 계산합니다.
+- [Control Plane](app/runtime/control_plane.py)은 최대 5단계의 실행 제한과 LLM별 토큰·시간 제한을 적용합니다. `FakeLLM`은 2,000토큰·30초이며 단계당 100토큰으로 모의 계산합니다. 실제 LLM은 20,000토큰·300초이며 실제 사용량을 기록합니다.
 - [Gateway](app/runtime/gateway.py)는 사용자와 Agent의 권한, 요청 대상 서비스, 도구 실행 시간, 결과 크기를 검사합니다. 쓰기 도구는 CLI에서는 직접, Worker에서는 API로 승인을 받아야 실행됩니다. 기본 장애 분석은 조회 도구만 사용합니다.
 
 ### Stage 3 · 어디까지 실행했는지 어떻게 기억하는가
@@ -76,7 +77,7 @@ FastAPI는 접수 단계에서 `run_id`를 반환합니다. 이후 Worker가 독
 - **Claim** — `FOR UPDATE SKIP LOCKED`로 다른 Worker가 잠근 행을 건너뜁니다. 획득 시 `attempts`가 증가합니다.
 - **Lease와 Heartbeat** — 소유권은 30초간 유효하며 별도 스레드가 10초마다 갱신합니다.
 - **Recovery** — Worker가 다음 작업을 찾기 전에 만료된 Job을 검사합니다. 기본 설정에서 Lease가 세 번 만료되면 `FAILED`로 종료합니다. 승인 대기 후 재개는 만료 횟수에 포함하지 않습니다.
-- **Retry** — 연결 끊김 같은 일시적 DB 오류가 나거나 조회 도구가 시간 초과되면 약 1초, 4초 뒤 저장된 단계부터 다시 실행합니다. 횟수는 Lease 만료와 합쳐 세며 세 번째에 `FAILED`로 종료합니다. 도구가 직접 낸 오류는 재시도하지 않습니다.
+- **Retry** — 연결 끊김 같은 일시적 DB 오류가 나거나, LLM에 연결할 수 없거나, 조회 도구가 시간 초과되면 약 1초, 4초 뒤 저장된 단계부터 다시 실행합니다. 횟수는 Lease 만료와 합쳐 세며 세 번째에 `FAILED`로 종료합니다. 도구가 직접 낸 오류는 재시도하지 않습니다.
 - **도구 격리** — 조회 도구는 별도 프로세스에서 실행합니다. 시간이 지나면 강제로 끝내고 새로 띄워, 멈춘 도구가 다른 Job을 막지 않게 합니다. Worker마다 메모리를 약 32MB 더 씁니다.
 - **Fencing** — 단계 저장 시 Job과 Run의 연결, Worker ID, 시도 번호, 실행 상태, Lease를 검사하고 Job 행을 잠급니다. 이전 시도의 저장은 거부합니다.
 - **Resume** — 마지막으로 커밋된 Context, 단계, 토큰을 복원합니다. `finish`가 저장됐다면 기존 답변을 사용합니다. 시간 제한은 실행을 재개할 때 새로 시작합니다.
@@ -133,6 +134,30 @@ uv run uvicorn app.api:app --host 127.0.0.1 --port 8000
 uv run python -m app.worker
 ```
 
+### LLM 선택
+
+`.env`의 `LLM_PROVIDER`로 고릅니다. 값이 잘못되면 Worker가 시작하지 않습니다.
+
+| 값 | 모델 | 준비 |
+| --- | --- | --- |
+| `fake` (기본) | 규칙 기반 | 없음 |
+| `ollama` | `qwen2.5:7b` | Ollama 실행 후 `ollama pull qwen2.5:7b` |
+| `openai` | `gpt-6-luna` | `OPENAI_API_KEY` 설정. **실제 호출 미검증, 유료** |
+
+- 모델과 주소는 `OLLAMA_MODEL`, `OLLAMA_BASE_URL`, `OPENAI_MODEL`로 바꿉니다. OpenAI 모델을 바꾸면 [llm.py](app/runtime/llm.py)의 가격도 고칩니다.
+- `LLM_COST_LIMIT_USD`(기본 1달러)는 Worker 프로세스 하나의 한도입니다. Worker를 다시 켜면 처음부터 셉니다.
+- 테스트와 부하 실험은 이 설정과 관계없이 `FakeLLM`을 사용합니다.
+
+실제 LLM의 성공률은 전용 DB에서 잽니다. 결과는 [T-011](docs/tasks/T-011.md)에 있습니다.
+
+```bash
+uv run python -m experiments.load_lab setup
+uv run python -m experiments.llm_lab basic
+uv run python -m experiments.llm_lab approval
+uv run python -m experiments.llm_lab crash
+uv run python -m experiments.load_lab drop
+```
+
 ### 3. 요청 접수 및 결과 조회
 
 **터미널 3 · Client**
@@ -176,7 +201,7 @@ curl -sS "http://127.0.0.1:8000/runs/$run_id" | uv run python -m json.tool
 uv run python -m pytest -v
 ```
 
-전체 테스트 159개가 통과했습니다. PostgreSQL이 켜져 있으면 임시 DB `agent_runtime_test`를 만들어 승인 흐름, 측정, 커넥션 풀, 재시도, 도구 격리까지 검사하고 삭제합니다. 연결할 수 없으면 해당 테스트는 건너뜁니다. 아래는 별도로 진행한 로컬 실험입니다.
+전체 테스트 212개가 통과했습니다. PostgreSQL이 켜져 있으면 임시 DB `agent_runtime_test`를 만들어 승인 흐름, 측정, 커넥션 풀, 재시도, 도구 격리까지 검사하고 삭제합니다. 연결할 수 없으면 해당 테스트는 건너뜁니다. 아래는 별도로 진행한 로컬 실험입니다.
 
 | 실험 | 관찰 결과 |
 | --- | --- |

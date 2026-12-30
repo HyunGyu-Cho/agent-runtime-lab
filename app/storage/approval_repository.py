@@ -18,6 +18,7 @@ def create_approval(
     job: dict,
     step_number: int,
     action: dict,
+    used_tokens: int,
 ) -> dict:
 
     run_id = job["run_id"]
@@ -70,11 +71,12 @@ def create_approval(
                     "Job ownership lost"
                 )
 
-            # Run 상태 변경
+            # Run 상태 변경 및 제안에 쓴 토큰 저장
             cursor.execute(
                 """
                 UPDATE runs
                 SET status = 'WAITING_APPROVAL',
+                    used_tokens = %s,
                     updated_at = NOW()
                 WHERE id = %s
                   AND status = 'RUNNING'
@@ -82,6 +84,7 @@ def create_approval(
                 RETURNING id
                 """,
                 (
+                    used_tokens,
                     run_id,
                     step_number - 1,
                 ),
