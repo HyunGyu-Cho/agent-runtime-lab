@@ -10,7 +10,7 @@ from app.storage.state_machine import validate_transition
 
 
 # 1. Run 생성 및 Job 등록
-def create_run(service: str) -> dict:
+def create_run(service: str, requested_by: str | None = None) -> dict:
 
     context = {
         "service": service,
@@ -28,12 +28,13 @@ def create_run(service: str) -> dict:
                 """
                 INSERT INTO runs (
                     service,
-                    context
+                    context,
+                    requested_by
                 )
-                VALUES (%s, %s)
+                VALUES (%s, %s, %s)
                 RETURNING *
                 """,
-                (service, Jsonb(context)),
+                (service, Jsonb(context), requested_by),
             )
 
             created_run = cursor.fetchone()

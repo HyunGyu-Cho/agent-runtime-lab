@@ -76,8 +76,9 @@ def check_keys(keys: list[ApiKey]) -> None:
         if not re.fullmatch(r"[0-9a-f]{64}", key.key_sha256):
             raise ApiKeyError(f"API 키 {number}번: 해시가 잘못됐습니다")
 
-    if len({key.name for key in keys}) != len(keys):
-        raise ApiKeyError("API 키 이름이 중복됩니다")
+    # 이름은 사람을 뜻한다. 한 사람은 역할마다 키를 하나씩 가질 수 있다.
+    if len({(key.name, key.role) for key in keys}) != len(keys):
+        raise ApiKeyError("이름과 역할이 같은 API 키가 이미 있습니다")
 
     if len({key.key_sha256 for key in keys}) != len(keys):
         raise ApiKeyError("같은 API 키가 두 번 등록됐습니다")
@@ -127,7 +128,7 @@ def create_key(name: str, role: str, path: Path) -> str:
 
     keys.append(ApiKey(name, role, hash_key(raw)))
 
-    # 이미 있는 이름이면 여기서 거부한다.
+    # 이름과 역할이 같은 키가 이미 있으면 여기서 거부한다.
     check_keys(keys)
 
     content = json.dumps(

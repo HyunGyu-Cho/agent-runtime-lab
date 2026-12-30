@@ -13,6 +13,11 @@ class ApprovalConflictError(RuntimeError):
     pass
 
 
+# 자기가 요청한 작업을 승인하려는 경우의 예외
+class SelfApprovalError(RuntimeError):
+    pass
+
+
 # 1. 승인 요청 생성
 def create_approval(
     job: dict,
@@ -247,6 +252,21 @@ def decide_approval(
                 )
 
             run_id = approval["run_id"]
+
+            # 자기 요청은 승인할 수 없다. 예외가 나면 위의 변경도 취소된다.
+            # 거절은 작업이 취소될 뿐이라 허용한다.
+            if approved:
+
+                cursor.execute(
+                    "SELECT requested_by FROM runs WHERE id = %s",
+                    (run_id,),
+                )
+
+                if cursor.fetchone()["requested_by"] == decided_by:
+
+                    raise SelfApprovalError(
+                        "Cannot approve own request"
+                    )
 
             # Job 상태 변경
             cursor.execute(

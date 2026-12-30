@@ -22,6 +22,7 @@ from app.storage.approval_repository import (
     approve_approval,
     reject_approval,
     ApprovalConflictError,
+    SelfApprovalError,
 )
 
 
@@ -98,9 +99,12 @@ def health():
 # 2. Agent 실행 요청
 @app.post("/runs", status_code=202)
 @allow("requester")
-def create_run_api(request: RunRequest):
+def create_run_api(
+    request: RunRequest,
+    api_key: ApiKey = Depends(authorize),
+):
 
-    created_run = create_run(request.service)
+    created_run = create_run(request.service, api_key.name)
 
     return {
         "run_id": created_run["id"],
@@ -160,6 +164,13 @@ def approve_api(
         )
 
         return approval
+
+    except SelfApprovalError as error:
+
+        raise HTTPException(
+            status_code=403,
+            detail=str(error),
+        ) from error
 
     except LookupError as error:
 

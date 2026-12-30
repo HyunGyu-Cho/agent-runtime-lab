@@ -177,9 +177,9 @@ def expire_lease():
         )
 
 
-def request_ticket_approval():
+def request_ticket_approval(requested_by=None):
 
-    run_id = create_run("payment")["id"]
+    run_id = create_run("payment", requested_by)["id"]
 
     assert work_once("worker-a") is not None
 

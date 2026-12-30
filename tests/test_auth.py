@@ -18,6 +18,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from app.api import app
 from app.auth import ApiKeyError, authorize, create_key, hash_key, load_keys
 from app.storage.database import get_connection
+from app.storage.run_repository import get_run
 
 from conftest import (
     ROOT,
@@ -26,6 +27,7 @@ from conftest import (
     request_ticket_approval,
     running_api,
     wait_until,
+    work_once,
 )
 
 
@@ -267,9 +269,6 @@ def test_decided_by_comes_from_the_key(db, api_keys, decision, status, body):
 
 VALID = {"name": "kim", "role": "approver", "key_sha256": hash_key("a")}
 
-OTHER = {"name": "lee", "role": "requester", "key_sha256": hash_key("b")}
-
-
 BAD_FILES = {
     "missing": None,
     "empty": "",
@@ -282,7 +281,7 @@ BAD_FILES = {
     "raw-key": json.dumps([{**VALID, "key_sha256": "raw-secret"}]),
     "blank-name": json.dumps([{**VALID, "name": " "}]),
     "number-name": json.dumps([{**VALID, "name": 1}]),
-    "same-name": json.dumps([VALID, {**OTHER, "name": "kim"}]),
+    "same-name": json.dumps([VALID, {**VALID, "key_sha256": hash_key("c")}]),
     "same-key": json.dumps([VALID, {**VALID, "name": "lee"}]),
 }
 
@@ -358,17 +357,24 @@ def test_issued_key_is_shown_once_and_stored_as_a_hash(keys_path):
     assert list(keys_path.parent.iterdir()) == [keys_path]
 
 
-def test_existing_name_is_not_overwritten(keys_path):
+def test_existing_key_is_not_overwritten(keys_path):
 
     create_key("kim", "approver", keys_path)
 
     before = keys_path.read_text()
 
-    result = issue("kim", "requester")
+    result = issue("kim", "approver")
 
     assert (result.returncode, result.stdout) == (1, "")
 
     assert keys_path.read_text() == before
+
+    # 같은 사람에게 다른 역할의 키는 줄 수 있다.
+    assert issue("kim", "requester").returncode == 0
+
+    assert [(key.name, key.role) for key in load_keys()] == [
+        ("kim", "approver"), ("kim", "requester"),
+    ]
 
 
 # 손으로 고치다 깨진 파일을 새 파일로 덮어쓰지 않는다.
@@ -443,3 +449,69 @@ def test_removed_key_stops_working_after_restart(db, api_keys, keys_path):
     ]))
 
     assert statuses() == {"requester": 401, "approver": 200}
+
+
+# ===== T-016. 자기 요청은 승인하지 못한다 =====
+
+def test_requester_cannot_approve_own_run(db, api_keys, keys_path):
+
+    # 요청자 lee에게 승인자 키도 준다.
+    own_key = create_key("lee", "approver", keys_path)
+
+    with running_api() as port:
+
+        status, _, body = request(
+            port, "POST", "/runs", {"service": "payment"},
+            api_keys["requester"],
+        )
+
+        assert status == 202
+
+        run_id = json.loads(body)["run_id"]
+
+        assert get_run(run_id)["requested_by"] == "lee"
+
+        work_once("worker-a")
+
+        [approval] = query("SELECT * FROM approvals")
+
+        url = f"/approvals/{approval['id']}/approve"
+
+        before = snapshot()
+
+        status, _, body = request(port, "POST", url, {}, own_key)
+
+        assert (status, json.loads(body)) == (
+            403, {"detail": "Cannot approve own request"}
+        )
+
+        assert snapshot() == before
+
+        assert work_once("worker-b") is None
+
+        # 막힌 뒤에도 다른 사람은 승인할 수 있다.
+        assert request(
+            port, "POST", url, {}, api_keys["approver"]
+        )[0] == 200
+
+    work_once("worker-b")
+
+    assert get_run(run_id)["status"] == "COMPLETED"
+
+    assert len(query("SELECT * FROM tickets")) == 1
+
+
+def test_requester_can_reject_own_run(db, api_keys, keys_path):
+
+    own_key = create_key("lee", "approver", keys_path)
+
+    run_id, approval = request_ticket_approval("lee")
+
+    with running_api() as port:
+
+        assert request(
+            port, "POST", f"/approvals/{approval['id']}/reject",
+            {"rejection_reason": "not needed"}, own_key,
+        )[0] == 200
+
+    assert get_run(run_id)["status"] == "CANCELLED"
