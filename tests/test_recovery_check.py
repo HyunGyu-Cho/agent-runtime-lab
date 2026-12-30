@@ -161,7 +161,15 @@ def test_failure_at_the_limit_is_separated(finished, failures, expected):
 
     _, order = finished
 
-    execute("UPDATE runs SET status = 'FAILED' WHERE id = %s", order)
+    # 답변은 저장되지 않은 상태로 만든다.
+    execute(
+        "DELETE FROM run_steps WHERE run_id = %s AND step_number = 3", order
+    )
+
+    execute(
+        "UPDATE runs SET status = 'FAILED', current_step = 2 WHERE id = %s",
+        order,
+    )
 
     execute(
         "UPDATE jobs SET status = 'FAILED', failure_count = %s "
@@ -173,6 +181,22 @@ def test_failure_at_the_limit_is_separated(finished, failures, expected):
     assert found(result) == {expected: 1}
 
     assert result["completion_rate"] == 0.5
+
+
+def test_failed_run_with_an_answer_is_found(finished):
+
+    _, order = finished
+
+    execute("UPDATE runs SET status = 'FAILED' WHERE id = %s", order)
+
+    execute(
+        "UPDATE jobs SET status = 'FAILED', failure_count = 3 "
+        "WHERE run_id = %s", order,
+    )
+
+    assert found(inspect()) == {
+        "failed_at_limit": 1, "failed_with_answer": 1,
+    }
 
 
 def test_accepted_run_missing_from_database_is_found(finished):

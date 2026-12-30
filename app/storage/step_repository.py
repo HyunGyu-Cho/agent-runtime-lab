@@ -4,6 +4,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from app.storage.database import pooled_connection
+from app.storage.state_machine import validate_transition
 
 
 # Job 소유권 상실 전용 예외
@@ -12,6 +13,8 @@ class JobOwnershipLostError(RuntimeError):
 
 
 # 실행 단계 저장
+# 최종 답변이면 완료 상태까지 함께 저장한다. 따로 저장하면 그 사이에 끊겼을 때
+# 답변이 있는 Run이 실패로 끝날 수 있다.
 def save_step(
     job: dict,
     step_number: int,
@@ -22,6 +25,11 @@ def save_step(
 ) -> dict:
 
     run_id = job["run_id"]
+
+    finished = action["type"] == "finish"
+
+    if finished:
+        validate_transition("RUNNING", "COMPLETED")
 
     with pooled_connection() as conn:
 
@@ -87,6 +95,8 @@ def save_step(
                 SET current_step = %s,
                     context = %s,
                     used_tokens = %s,
+                    status = %s,
+                    result = %s,
                     updated_at = NOW()
                 WHERE id = %s
                   AND status = 'RUNNING'
@@ -97,6 +107,8 @@ def save_step(
                     step_number,
                     Jsonb(context),
                     used_tokens,
+                    "COMPLETED" if finished else "RUNNING",
+                    result if finished else None,
                     run_id,
                     step_number - 1,
                 ),
@@ -109,6 +121,21 @@ def save_step(
 
                 raise RuntimeError(
                     "Step update conflict"
+                )
+
+            # 5. 최종 답변이면 Job 완료 (1번에서 소유권을 확인하고 잠갔다)
+            if finished:
+
+                cursor.execute(
+                    """
+                    UPDATE jobs
+                    SET status = 'COMPLETED',
+                        worker_id = NULL,
+                        lease_expires_at = NULL,
+                        updated_at = NOW()
+                    WHERE id = %s
+                    """,
+                    (job["id"],),
                 )
 
             return updated_run

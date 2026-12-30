@@ -139,11 +139,14 @@ def test_processing_time_includes_tool_execution(db, capsys, monkeypatch):
 # 결과가 저장되지 않은 시도는 완료로 세지 않는다.
 def test_unsaved_result_is_not_completed(db, capsys, monkeypatch):
 
-    def broken_complete(job, result):
+    # 답변 저장과 재시도 예약이 모두 실패한 경우
+    def broken(*args, **kwargs):
 
         raise psycopg.OperationalError("secret-host unreachable")
 
-    monkeypatch.setattr("app.worker.complete_job", broken_complete)
+    monkeypatch.setattr("app.runtime.agent.save_step", broken)
+
+    monkeypatch.setattr("app.worker.retry_job", broken)
 
     create_run("order")
 
@@ -348,10 +351,10 @@ def test_connection_counts(db, capsys, monkeypatch):
 
         after = metrics.sample(sampler)
 
-    # 접수 1 + 만료 검사 1 + 획득부터 완료까지 7
-    assert database._pool.get_stats()["requests_num"] == 9
+    # 접수 1 + 만료 검사 1 + 획득부터 완료까지 6
+    assert database._pool.get_stats()["requests_num"] == 8
 
-    # 9번 모두 이미 열린 연결을 재사용한다.
+    # 8번 모두 이미 열린 연결을 재사용한다.
     assert after["sessions"] == before["sessions"]
 
     assert after["connections"] == 1

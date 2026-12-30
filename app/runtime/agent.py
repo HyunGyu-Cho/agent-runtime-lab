@@ -5,6 +5,7 @@ from app.runtime.llm import FakeLLM
 from app.runtime.gateway import execute_tool, ApprovalRequired
 from app.runtime.schemas import ToolCall, Finish
 from app.runtime.control_plane import ControlPlane
+from app.storage.job_repository import complete_job
 from app.storage.step_repository import save_step
 from app.storage.approval_repository import create_approval, get_approval_by_step
 
@@ -79,14 +80,18 @@ def run(
             f"{control_plane.used_tokens}"
         )
 
-        # 최종 답변 저장 이후 장애가 발생한 경우
+        # 답변과 완료 상태를 따로 저장하던 이전 버전에서 답변만 저장된 경우
         history = context["history"]
 
         if history and history[-1]["type"] == "finish":
 
             print("[RESUME] Using saved answer")
 
-            return history[-1]["answer"]
+            answer = history[-1]["answer"]
+
+            complete_job(job, answer)
+
+            return answer
 
         # 최초 실행 시 승인 실습 모드 설정
         if control_plane.step == 0:
@@ -197,7 +202,7 @@ def run(
                 "answer": result,
             })
 
-            # 최종 실행 단계 DB 저장
+            # 최종 실행 단계와 완료 상태를 함께 DB 저장
             if job is not None:
 
                 save_step(

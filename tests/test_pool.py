@@ -140,9 +140,11 @@ def test_exhausted_pool_times_out_without_saving(pool, monkeypatch):
     create_run("payment")
 
 
-# Heartbeat가 연결을 빌리지 못하면 Job을 포기하고, 만료 후 이어서 끝낸다.
-def test_job_is_recovered_when_heartbeat_cannot_get_a_connection(
-    pool, monkeypatch
+# Heartbeat가 연결을 빌리지 못해도 Lease가 남아 있으면 완료한다.
+# 그사이 만료됐으면 저장이 거부되고, 다른 Worker가 이어서 끝낸다.
+@pytest.mark.parametrize("expired", [False, True])
+def test_job_finishes_when_heartbeat_cannot_get_a_connection(
+    pool, monkeypatch, capsys, expired
 ):
 
     monkeypatch.setattr("app.storage.database.POOL_TIMEOUT", 0.2)
@@ -158,6 +160,9 @@ def test_job_is_recovered_when_heartbeat_cannot_get_a_connection(
         with pooled_connection() as conn:
             conn.execute("SELECT pg_sleep(0.6)")
 
+        if expired:
+            expire_lease()
+
         return original(service)
 
     monkeypatch.setitem(TOOL_REGISTRY["search_logs"], "function", slow_query)
@@ -168,13 +173,14 @@ def test_job_is_recovered_when_heartbeat_cannot_get_a_connection(
 
     work_once("worker-a")
 
-    assert get_run(run_id)["status"] == "RUNNING"
+    assert "[HEARTBEAT ERROR]" in capsys.readouterr().out
+
+    assert get_run(run_id)["status"] == ("RUNNING" if expired else "COMPLETED")
 
     monkeypatch.setitem(TOOL_REGISTRY["search_logs"], "function", original)
 
-    expire_lease()
-
-    work_once("worker-b")
+    # 완료된 Job은 다시 실행하지 않는다.
+    assert (work_once("worker-b") is not None) == expired
 
     assert get_run(run_id)["status"] == "COMPLETED"
 

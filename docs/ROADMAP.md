@@ -4,7 +4,7 @@
 
 이 문서는 방향과 순서를 정한다. 작업별 계획과 검증 결과는 `docs/tasks/`에, 구현 설명은 [README](../README.md)에 둔다.
 
-- 기준일: 2026-12-30, [T-008](tasks/T-008.md) 반영
+- 기준일: 2026-12-30, [T-010](tasks/T-010.md) 반영
 - 상태는 코드를 읽고 판단했다. 직접 실행해 확인한 결과는 각 작업 기록에 남긴다.
 
 ## 마인드맵
@@ -61,7 +61,7 @@
 | --- | --- | --- | --- |
 | 장애 대응 | Worker 종료 후 이어서 실행 | ● | [`recover_expired_jobs`](../app/storage/job_repository.py)와 [`agent.py`](../app/runtime/agent.py)의 체크포인트 복원 |
 | | 승인 후 이어서 실행 | ● | [`agent.py`](../app/runtime/agent.py)가 [`approval_repository.py`](../app/storage/approval_repository.py)에 저장된 행동을 실행. [`test_approval_flow.py`](../tests/test_approval_flow.py)로 검증 |
-| | 섞인 장애에서 복구 평가 | ◐ | [`load_lab.py`](../experiments/load_lab.py)의 `chaos`와 [`recovery_check.py`](../experiments/recovery_check.py). 완료 표시만 남은 Run이 실패로 끝날 수 있음 ([T-008](tasks/T-008.md)) |
+| | 섞인 장애에서 복구 평가 | ◐ | [`load_lab.py`](../experiments/load_lab.py)의 `chaos`와 [`recovery_check.py`](../experiments/recovery_check.py). 답변 전에 세 번 방해받은 Run은 `FAILED` ([T-010](tasks/T-010.md)) |
 | | 일시적 오류 재시도, backoff | ◐ | DB 오류와 조회 도구 시간 초과를 [`retry_job`](../app/storage/job_repository.py)으로 재시도함. [`test_retry.py`](../tests/test_retry.py)로 검증. 도구가 직접 낸 오류는 바로 `FAILED` |
 | | circuit breaker | ○ | |
 | 관측성 | 단계별 실행 이력 | ● | [`run_steps`](../sql/002_create_run_steps.sql) |
@@ -96,7 +96,8 @@
 | 5-3 | 빈 큐에서 쉬는 시간 | 0.05초에서 1초까지 점점 늘려 쉼. 초당 14건에서 대기 시간 0.43초 → 0.02초 ([T-009](tasks/T-009.md)) |
 | 5-3 | 일시적 DB 오류 재시도 | 연결을 반복해서 끊어도 실패한 Job 5~12건 → 0건 ([T-006](tasks/T-006.md)) |
 | 5-3 | 도구 고갈 | 멈춘 조회 도구를 강제로 끝내고 교체. 함께 실패한 정상 Job 300건 중 약 163건 → 0건 ([T-007](tasks/T-007.md)) |
-| 5-3 | 장애 재현 및 Evaluation | 네 장애를 섞어 반복 실행. 완료율 86.2% → 99.7%, 중복 티켓 0건. 답변까지 저장하고 `FAILED`가 된 2건은 후속 ([T-008](tasks/T-008.md)) |
+| 5-3 | 장애 재현 및 Evaluation | 네 장애를 섞어 반복 실행. 완료율 86.2% → 99.7%, 중복 티켓 0건 ([T-008](tasks/T-008.md)) |
+| 5-3 | 답변과 완료 상태를 함께 저장 | 답변은 있는데 끝나지 않은 상태 31건 → 0건, 그 때문에 `FAILED`가 된 Run 2건 → 0건 ([T-010](tasks/T-010.md)) |
 
 ### 예정
 

@@ -14,7 +14,6 @@ from app.storage.run_repository import get_run
 
 from app.storage.job_repository import (
     claim_job,
-    complete_job,
     fail_job,
     renew_lease,
     retry_job,
@@ -216,6 +215,14 @@ def execute_job(job: dict) -> tuple[str, str | None]:
         # Heartbeat 스레드 종료 대기
         heartbeat_thread.join()
 
+    # 답변을 저장할 때 Job도 완료됐다.
+    # 그 직후 Heartbeat가 소유권을 잃었다고 판단해도 완료가 맞다.
+    if result is not None:
+
+        print("[JOB COMPLETED]")
+
+        return "completed", None
+
     # 소유권 상실 시 결과 저장 중단
     if lease_lost.is_set():
 
@@ -237,20 +244,11 @@ def execute_job(job: dict) -> tuple[str, str | None]:
         return "failed", error_type
 
     # 작업 실패 처리
-    if error_message is not None:
+    fail_job(job, error_message)
 
-        fail_job(job, error_message)
+    print("[JOB FAILED]")
 
-        print("[JOB FAILED]")
-
-        return "failed", error_type
-
-    # 작업 성공 처리
-    complete_job(job, result)
-
-    print("[JOB COMPLETED]")
-
-    return "completed", None
+    return "failed", error_type
 
 
 # Worker 메인 루프

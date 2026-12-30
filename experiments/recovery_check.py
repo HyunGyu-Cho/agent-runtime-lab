@@ -72,6 +72,10 @@ def problems(run: dict) -> list[str]:
             else "failed_early"
         )
 
+        # 답변까지 저장했으면 완료여야 한다.
+        if "finish" in steps:
+            found.append("failed_with_answer")
+
     # 번호가 겹치는 저장은 DB가 막으므로 같은 행동이 반복됐는지 본다.
     if len(set(steps)) < len(steps):
         found.append("duplicated_steps")
@@ -100,6 +104,7 @@ def problems(run: dict) -> list[str]:
 
 PROBLEMS = (
     "unfinished", "failed_at_limit", "failed_early",
+    "failed_with_answer",
     "duplicated_steps", "missing_steps", "wrong_order",
     "duplicated_approvals", "duplicated_tickets", "missing_tickets",
 )
