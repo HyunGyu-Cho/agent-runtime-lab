@@ -4,7 +4,7 @@
 
 이 문서는 방향과 순서를 정한다. 작업별 계획과 검증 결과는 `docs/tasks/`에, 구현 설명은 [README](../README.md)에 둔다.
 
-- 기준일: 2026-12-30, [T-013](tasks/T-013.md) 반영
+- 기준일: 2026-12-30, [T-014](tasks/T-014.md) 반영
 - 상태는 코드를 읽고 판단했다. 직접 실행해 확인한 결과는 각 작업 기록에 남긴다.
 
 ## 마인드맵
@@ -61,6 +61,7 @@
 | --- | --- | --- | --- |
 | 장애 대응 | Worker 종료 후 이어서 실행 | ● | [`recover_expired_jobs`](../app/storage/job_repository.py)와 [`agent.py`](../app/runtime/agent.py)의 체크포인트 복원 |
 | | 승인 후 이어서 실행 | ● | [`agent.py`](../app/runtime/agent.py)가 [`approval_repository.py`](../app/storage/approval_repository.py)에 저장된 행동을 실행. [`test_approval_flow.py`](../tests/test_approval_flow.py)로 검증 |
+| | 승인받은 작업 재실행 | ◐ | [`recovery_repository.py`](../app/storage/recovery_repository.py). 도구 멈춤으로 실패한 작업만 되살림. [`test_recovery.py`](../tests/test_recovery.py)로 검증 ([T-014](tasks/T-014.md)) |
 | | 섞인 장애에서 복구 평가 | ◐ | [`load_lab.py`](../experiments/load_lab.py)의 `chaos`와 [`recovery_check.py`](../experiments/recovery_check.py). 답변 전에 세 번 방해받은 Run은 `FAILED` ([T-010](tasks/T-010.md)) |
 | | 일시적 오류 재시도, backoff | ◐ | DB 오류, LLM 연결 오류, 조회 도구 시간 초과를 [`retry_job`](../app/storage/job_repository.py)으로 재시도함. [`test_retry.py`](../tests/test_retry.py)로 검증. 도구가 직접 낸 오류는 바로 `FAILED` |
 | | circuit breaker | ○ | |
@@ -99,7 +100,7 @@
 | 5-3 | 장애 재현 및 Evaluation | 네 장애를 섞어 반복 실행. 완료율 86.2% → 99.7%, 중복 티켓 0건 ([T-008](tasks/T-008.md)) |
 | 5-3 | 답변과 완료 상태를 함께 저장 | 답변은 있는데 끝나지 않은 상태 31건 → 0건, 그 때문에 `FAILED`가 된 Run 2건 → 0건 ([T-010](tasks/T-010.md)) |
 
-### 진행 중 · Stage 6
+### 완료 · Stage 6
 
 | 작업 | 할 일 | 상태 |
 | --- | --- | --- |
@@ -109,11 +110,13 @@
 
 모델을 먼저 바꾸고 데이터를 나중에 바꾼다. 둘을 함께 바꾸면 실패 원인을 구분하기 어렵다.
 
-### 예정
+### 진행 중 · Stage 7
 
-| Stage | 주제 | 할 일 | 끝났다고 볼 기준 |
-| --- | --- | --- | --- |
-| 6 | 실제 LLM 및 LangGraph 비교 | 실제 모델에 Stage 5에서 모은 데이터를 연결하고, 같은 시나리오에서 직접 구현한 런타임과 LangGraph 비교 | 실제 장애 데이터를 분석하고 승인받은 조치만 실행한다. 두 런타임의 비교 결과가 있다 |
+승인받은 조치가 티켓 생성에서 끝나지 않고 실제 복구로 이어지게 한다.
+
+| 작업 | 할 일 | 상태 |
+| --- | --- | --- |
+| T-014 | 도구가 멈춰 실패한 작업을 AI가 제안하고 사람이 승인하면 다시 실행 | 완료. 실제로 멈춘 도구로 만든 실패를 5번 중 5번 모두 복구 ([기록](tasks/T-014.md)) |
 
 ## 지금 하지 않을 것
 

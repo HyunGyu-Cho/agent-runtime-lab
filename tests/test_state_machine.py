@@ -14,7 +14,6 @@ ALL_STATUSES = [
 
 TERMINAL_STATUSES = [
     "COMPLETED",
-    "FAILED",
     "CANCELLED",
 ]
 
@@ -26,6 +25,8 @@ TERMINAL_STATUSES = [
         ("RUNNING", "WAITING_APPROVAL"),
         ("WAITING_APPROVAL", "QUEUED"),
         ("WAITING_APPROVAL", "CANCELLED"),
+        # 승인받은 재실행
+        ("FAILED", "QUEUED"),
     ],
 )
 def test_approval_transition_allowed(current_status, next_status):
@@ -46,6 +47,11 @@ def test_approval_transition_allowed(current_status, next_status):
         ("WAITING_APPROVAL", "RUNNING"),
         ("WAITING_APPROVAL", "COMPLETED"),
         ("WAITING_APPROVAL", "FAILED"),
+        ("FAILED", "FAILED"),
+        ("FAILED", "RUNNING"),
+        ("FAILED", "WAITING_APPROVAL"),
+        ("FAILED", "COMPLETED"),
+        ("FAILED", "CANCELLED"),
     ],
 )
 def test_invalid_transition_rejected(current_status, next_status):

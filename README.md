@@ -10,10 +10,11 @@
 
 **최종 목표:** 실제로 재현한 장애를 AI가 분석하고, 사람의 승인을 받아 안전하게 복구하는 백엔드를 만듭니다.
 
-**현재: Stage 6 진행 중 (로컬 LLM 연결, 실제 장애 로그 분석 완료)**
+**현재: Stage 7 진행 중 (장애 분석, 사람의 승인, 실패한 작업의 재실행까지 연결)**
 
 - **되는 것:** 모의 장애 데이터를 분석해 보고서를 작성합니다. Worker가 종료돼도 다른 Worker가 저장된 단계부터 이어서 실행합니다.
 - **승인 후 실행:** 사람이 승인하면 작업을 재개하고, 중간에 Worker가 종료돼도 티켓을 한 번만 생성합니다.
+- **승인 후 복구:** 도구가 멈춰 실패한 작업을 AI가 찾아 제안하고, 사람이 승인하면 다시 실행합니다.
 - **측정:** 대기 시간, 처리 시간, 실패율, DB 연결 수를 로그에서 집계합니다.
 - **부하 실험:** DB 커넥션 풀을 적용해 Worker 8개의 처리량이 초당 약 25건에서 72건으로 늘었습니다.
 - **실제 LLM:** 로컬 Ollama의 `qwen2.5:7b`로 모의 장애와 실험에서 모은 실제 Worker 로그를 분석합니다. 설정하지 않으면 규칙 기반 `FakeLLM`을 사용합니다. ([LLM 선택](#llm-선택))
@@ -21,7 +22,7 @@
 
 단계별 계획과 완료 기준은 [전체 로드맵](docs/ROADMAP.md)에 있습니다.
 
-[실행 흐름](#실행-흐름) · [로컬 실행](#로컬-실행) · [장애 복구 실험](#장애-복구-실험) · [승인 후 재개 실험](#승인-후-재개-실험) · [측정](#측정) · [부하 실험](#부하-실험)
+[실행 흐름](#실행-흐름) · [로컬 실행](#로컬-실행) · [장애 복구 실험](#장애-복구-실험) · [승인 후 재개 실험](#승인-후-재개-실험) · [승인 후 복구 실험](#승인-후-복구-실험) · [측정](#측정) · [부하 실험](#부하-실험)
 
 ## 실행 흐름
 
@@ -117,6 +118,8 @@ for file in sql/*.sql; do
   docker compose exec -T postgres psql -U agent -d agent_runtime -v ON_ERROR_STOP=1 < "$file" || break
 done
 ```
+
+이미 쓰던 데이터베이스에는 아직 실행하지 않은 파일만 실행합니다. [`008_create_recoveries.sql`](sql/008_create_recoveries.sql)이 없으면 실패한 작업의 재실행만 동작하지 않습니다.
 
 ### 2. API와 Worker 실행
 
@@ -254,6 +257,27 @@ curl -sS "http://127.0.0.1:8000/approvals/$approval_id/approve" \
 **티켓을 만든 직후 Worker가 종료되면?** 단계가 저장되지 않아 다음 Worker가 티켓 생성을 다시 실행합니다. 이때 승인 기록에 저장된 같은 멱등성 키를 사용하므로 새 티켓 대신 기존 티켓을 돌려받습니다. Fencing은 이전 Worker의 DB 저장을 막고, 멱등성 키는 티켓 중복 생성을 막습니다.
 
 [연동 테스트](tests/test_approval_flow.py)는 이 상황을 Worker 프로세스를 강제 종료해 확인합니다. 티켓은 같은 PostgreSQL에 저장되며 외부 티켓 API는 연결하지 않았습니다.
+
+## 승인 후 복구 실험
+
+도구가 응답하지 않으면 작업은 3번까지 시도한 뒤 `FAILED`로 끝납니다. 도구를 고쳐도 저절로 다시 실행되지는 않습니다. `APPROVAL_LAB=1`로 `agent-runtime`을 분석하면 다음 순서로 되살립니다.
+
+1. LLM이 Worker 로그를 보고 원인을 도구 멈춤(`tool_hang`)으로 고릅니다.
+2. 실패한 작업을 최대 10건 조회하고, 다시 실행할 작업을 번호로 고릅니다. 번호는 코드가 실제 ID로 바꿉니다.
+3. 사람이 승인 요청의 `arguments`에서 작업 ID를 확인하고 승인합니다. 그 전에는 아무것도 바뀌지 않습니다.
+4. 작업을 모두 `QUEUED`로 되돌리고 분석 보고서를 씁니다. 되살릴 수 없는 작업이 하나라도 섞여 있으면 전체를 거부합니다.
+
+원인이 다르면 재실행 도구를 주지 않고 전처럼 티켓을 만듭니다. 되살리기와 [복구 기록](sql/008_create_recoveries.sql)을 한 트랜잭션에 저장하므로, 직후에 Worker가 종료돼 도구가 다시 실행돼도 작업은 한 번만 되살아납니다.
+
+```bash
+uv run python -m experiments.load_lab setup
+uv run python -m experiments.recovery_lab recover
+uv run python -m experiments.recovery_lab crash
+uv run python -m experiments.recovery_lab others
+uv run python -m experiments.load_lab drop
+```
+
+결과와 한계는 [T-014](docs/tasks/T-014.md)에 있습니다.
 
 ## 측정
 

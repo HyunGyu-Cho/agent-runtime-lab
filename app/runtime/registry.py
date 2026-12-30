@@ -1,5 +1,18 @@
-from app.runtime.tools import search_logs, get_runbook, create_ticket
-from app.runtime.schemas import SearchLogsArgs, GetRunbookArgs, CreateTicketArgs
+from app.runtime.tools import (
+    create_ticket,
+    get_runbook,
+    list_failed_runs,
+    requeue_runs,
+    search_logs,
+)
+from app.runtime.schemas import (
+    CreateTicketArgs,
+    GetRunbookArgs,
+    ListFailedRunsArgs,
+    RequeueRunsArgs,
+    RequeueRunsChoice,
+    SearchLogsArgs,
+)
 
 TOOL_REGISTRY = {
     "search_logs": {
@@ -40,6 +53,33 @@ TOOL_REGISTRY = {
     "isolated": False,
     "timeout_seconds": 10,
     "max_result_bytes": 10000
+    },
+
+    "list_failed_runs": {
+        "function": list_failed_runs,
+        "input_schema": ListFailedRunsArgs,
+        "description": "도구 시간 초과로 재시도 한도까지 실패한 작업을 조회한다.",
+        "tool_type": "READ",
+        "required_scope": "jobs:read",
+        "requires_approval": False,
+        # create_ticket처럼 Worker의 DB 연결을 쓰고 쿼리 시간을 제한한다.
+        "isolated": False,
+        "timeout_seconds": 10,
+        "max_result_bytes": 10000
+    },
+
+    "requeue_runs": {
+        "function": requeue_runs,
+        "input_schema": RequeueRunsArgs,
+        # LLM에는 번호를 고르는 입력을 보여 준다. llm.py가 ID로 바꾼다.
+        "llm_schema": RequeueRunsChoice,
+        "description": "list_failed_runs로 찾은 작업을 다시 실행한다.",
+        "tool_type": "WRITE",
+        "required_scope": "jobs:requeue",
+        "requires_approval": True,
+        "isolated": False,
+        "timeout_seconds": 10,
+        "max_result_bytes": 10000
     }
 }
 

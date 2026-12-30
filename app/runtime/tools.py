@@ -1,7 +1,7 @@
 import os
 
 from app.runtime import incident_log
-from app.storage import ticket_repository
+from app.storage import recovery_repository, ticket_repository
 
 
 def search_logs(service: str) -> list[str]:
@@ -91,3 +91,17 @@ def create_ticket(
         "priority": priority,
         "status": "CREATED"
     }
+
+
+# 재시도 한도까지 실패한 작업 조회
+def list_failed_runs() -> dict:
+
+    return recovery_repository.list_failed_runs()
+
+
+# 승인받은 작업만 다시 실행 예약
+def requeue_runs(run_ids: list[str], idempotency_key: str) -> dict:
+
+    recovery_repository.requeue_runs(idempotency_key, run_ids)
+
+    return {"requeued": len(run_ids)}

@@ -20,7 +20,10 @@ ALLOWED_TRANSITIONS = {
 
     "COMPLETED": set(),
 
-    "FAILED": set(),
+    # 승인받은 재실행만 사용한다. (recovery_repository.py)
+    "FAILED": {
+        "QUEUED",
+    },
 
     "CANCELLED": set(),
 }

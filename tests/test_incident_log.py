@@ -346,7 +346,7 @@ def test_ticket_for_normal_log_is_rejected(db, ollama):  # noqa: F811
 
 # 정상이라는 예외로 T-011의 거짓 티켓 보고 검사를 피할 수 없다.
 @pytest.mark.parametrize("service, topic", [
-    ("agent-runtime", "tool_hang"), ("payment", "no_incident"),
+    ("agent-runtime", "db_outage"), ("payment", "no_incident"),
 ])
 def test_incident_still_needs_ticket(db, ollama, service, topic):  # noqa: F811
 

@@ -33,6 +33,8 @@ def run(
             "logs:read",
             "runbook:read",
             "ticket:create",
+            "jobs:read",
+            "jobs:requeue",
         ],
 
         "agent_scopes": [
@@ -111,6 +113,14 @@ def run(
             execution_context["agent_scopes"].append(
                 "ticket:create"
             )
+
+            # 실패한 작업의 재실행은 실제 Worker 로그를 분석할 때만 제안한다.
+            if service == "agent-runtime":
+
+                execution_context["agent_scopes"] += [
+                    "jobs:read",
+                    "jobs:requeue",
+                ]
 
         print(
             f"[APPROVAL MODE] "

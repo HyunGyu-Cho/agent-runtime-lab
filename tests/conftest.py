@@ -108,7 +108,7 @@ def db(database, monkeypatch):
         assert conn.info.dbname == TEST_DB
 
         conn.execute(
-            "TRUNCATE runs, jobs, run_steps, approvals, tickets"
+            "TRUNCATE runs, jobs, run_steps, approvals, tickets, recoveries"
         )
 
 
